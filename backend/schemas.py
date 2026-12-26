@@ -1,0 +1,83 @@
+from typing import List, Optional
+from pydantic import BaseModel
+
+
+class StockSummary(BaseModel):
+    symbol: str
+    company_name: str
+    sector_name: str
+    sector_index_symbol: str
+    latest_price: Optional[float] = None
+    latest_return_pct: Optional[float] = None
+    latest_z_score: Optional[float] = None
+    latest_volume_ratio: Optional[float] = None
+    anomaly_status: str = "Normal"
+
+
+class PricePoint(BaseModel):
+    date: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int
+    sector_close: Optional[float] = None
+
+
+class AnomalyDetail(BaseModel):
+    id: int
+    symbol: str
+    date: str
+    price_change_pct: float
+    price_z_score: float
+    volume_ratio: float
+    sector_change_pct: float
+    relative_return_pct: float
+    classification: str
+    signal_tier: str
+
+
+class NewsItem(BaseModel):
+    timestamp: str
+    headline: str
+    source: str
+    url: str
+    sentiment: str
+
+
+class EvidenceItem(BaseModel):
+    timestamp: str
+    event_type: str  # "quantitative_fact" | "news"
+    title: str
+    details: str
+    source: Optional[str] = None
+    url: Optional[str] = None
+    sentiment: Optional[str] = None
+
+
+class EvidenceResponse(BaseModel):
+    anomaly_id: int
+    symbol: str
+    date: str
+    events: List[EvidenceItem]
+
+
+class InvestigationRequest(BaseModel):
+    anomaly_id: int
+
+
+class InvestigationResponse(BaseModel):
+    anomaly_id: int
+    report_markdown: str
+    generation_mode: str  # "llm" | "fallback"
+    created_at: str
+
+
+class ReplayResponse(BaseModel):
+    symbol: str
+    as_of_date: str
+    banner: str
+    anomaly: Optional[AnomalyDetail] = None
+    history: List[PricePoint]
+    evidence: List[EvidenceItem]
+    report_markdown: Optional[str] = None

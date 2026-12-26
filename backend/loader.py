@@ -1,9 +1,19 @@
+import os
+from pathlib import Path
 import pandas as pd
 import yfinance as yf
+from dotenv import load_dotenv
+
+from anomaly_engine import classify_anomaly, compute_indicators
 from database import get_db_connection, init_db
 
+load_dotenv()
+
+DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR.mkdir(exist_ok=True)
+
 STOCKS = [
-    ("TATAMOTORS.NS", "Tata Motors Limited", "Nifty Auto", "^CNXAUTO"),
+    ("TMPV.NS", "Tata Motors Passenger Vehicles", "Nifty Auto", "^CNXAUTO"),
     ("M&M.NS", "Mahindra & Mahindra", "Nifty Auto", "^CNXAUTO"),
     ("MARUTI.NS", "Maruti Suzuki India", "Nifty Auto", "^CNXAUTO"),
     ("TCS.NS", "Tata Consultancy Services", "Nifty IT", "^CNXIT"),
@@ -12,24 +22,43 @@ STOCKS = [
     ("HDFCBANK.NS", "HDFC Bank Limited", "Nifty Bank", "^NSEBANK"),
     ("ICICIBANK.NS", "ICICI Bank Limited", "Nifty Bank", "^NSEBANK"),
     ("SBIN.NS", "State Bank of India", "Nifty Bank", "^NSEBANK"),
+    ("SUNPHARMA.NS", "Sun Pharmaceutical Industries", "Nifty Pharma", "^CNXPHARMA"),
+    ("DRREDDY.NS", "Dr. Reddy's Laboratories", "Nifty Pharma", "^CNXPHARMA"),
+    ("CIPLA.NS", "Cipla Limited", "Nifty Pharma", "^CNXPHARMA"),
 ]
 
 
-def classify_anomaly(z_score: float, vol_ratio: float, rel_ret: float, sector_ret: float):
-    abs_z = abs(z_score)
-    abs_rr = abs(rel_ret)
-    abs_sec = abs(sector_ret)
-
-    if abs_z >= 2.5 and vol_ratio >= 2.0 and abs_rr >= 2.0:
-        return "Company-Specific Anomaly", "High Signal"
-    if abs_z >= 2.5 and abs_sec >= 2.0 and abs_rr < 1.5:
-        return "Sector-Wide Movement", "Sector Signal"
-    if abs_z >= 2.5 and (vol_ratio >= 1.8 or abs_rr >= 2.0):
-        return "Moderate Anomaly", "Medium Signal"
-    return None, None
+def _csv_path(symbol: str) -> Path:
+    safe_name = symbol.replace("^", "IDX_").replace("&", "_")
+    return DATA_DIR / f"{safe_name}.csv"
 
 
-def load_data(period: str = "1y"):
+def _fetch_or_load_df(symbol: str, period: str, use_offline: bool) -> pd.DataFrame:
+    csv_file = _csv_path(symbol)
+
+    if use_offline and csv_file.exists():
+        df = pd.read_csv(csv_file, index_col="Date")
+        return df
+
+    df = yf.download(symbol, period=period, auto_adjust=False, progress=False)
+    if df.empty:
+        # Fallback to local CSV if live download fails
+        if csv_file.exists():
+            print(f"Live download failed for {symbol}; using offline CSV fallback.")
+            return pd.read_csv(csv_file, index_col="Date")
+        return pd.DataFrame()
+
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+
+    df.index = pd.to_datetime(df.index).strftime("%Y-%m-%d")
+    df.index.name = "Date"
+    df.to_csv(csv_file)
+    return df
+
+
+def load_data(period: str = "1y", force_refresh: bool = False):
+    use_offline = os.getenv("USE_OFFLINE_CACHE", "false").lower() == "true" and not force_refresh
     init_db()
     conn = get_db_connection()
     cur = conn.cursor()
@@ -45,50 +74,31 @@ def load_data(period: str = "1y"):
         )
     conn.commit()
 
-    # 2. Download sector indices once
+    # 2. Download or load sector indices
     sector_dfs = {}
     for idx_sym in set(s[3] for s in STOCKS):
-        print(f"Downloading index {idx_sym}...")
-        df = yf.download(idx_sym, period=period, auto_adjust=False, progress=False)
+        print(f"Loading index {idx_sym}...")
+        df = _fetch_or_load_df(idx_sym, period, use_offline)
         if not df.empty:
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-            df = df[["Close"]].rename(columns={"Close": "sector_close"})
-            df.index = pd.to_datetime(df.index).strftime("%Y-%m-%d")
-            sector_dfs[idx_sym] = df
+            sector_dfs[idx_sym] = df[["Close"]].rename(columns={"Close": "sector_close"})
 
-    # 3. Download stocks, align, compute anti-leakage metrics & save
+    # 3. Load stocks, align dates, run anomaly_engine, and save to SQLite
     cur.execute("DELETE FROM historical_prices")
     cur.execute("DELETE FROM anomalies")
 
+    total_anomalies = 0
     for sym, name, sector, idx_sym in STOCKS:
-        print(f"Downloading & analyzing {sym}...")
-        df = yf.download(sym, period=period, auto_adjust=False, progress=False)
+        print(f"Analyzing {sym}...")
+        df = _fetch_or_load_df(sym, period, use_offline)
         if df.empty or idx_sym not in sector_dfs:
             print(f"Skipping {sym} (no data)")
             continue
 
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-
         df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
-        df.index = pd.to_datetime(df.index).strftime("%Y-%m-%d")
-
-        # Inner join on trading date with sector index
         merged = df.join(sector_dfs[idx_sym], how="inner").dropna()
-        merged["return_pct"] = merged["Close"].pct_change() * 100
-        merged["sector_ret_pct"] = merged["sector_close"].pct_change() * 100
-        merged["rel_return_pct"] = merged["return_pct"] - merged["sector_ret_pct"]
+        computed = compute_indicators(merged)
 
-        # Anti-leakage rolling stats: .shift(1) ensures today's value is excluded
-        merged["mu_20"] = merged["return_pct"].shift(1).rolling(20).mean()
-        merged["sigma_20"] = merged["return_pct"].shift(1).rolling(20).std()
-        merged["vol_20"] = merged["Volume"].shift(1).rolling(20).mean()
-
-        merged["z_score"] = (merged["return_pct"] - merged["mu_20"]) / merged["sigma_20"]
-        merged["vol_ratio"] = merged["Volume"] / merged["vol_20"]
-
-        for date_str, row in merged.iterrows():
+        for date_str, row in computed.iterrows():
             cur.execute(
                 """
                 INSERT OR REPLACE INTO historical_prices
@@ -115,6 +125,7 @@ def load_data(period: str = "1y"):
                     float(row["sector_ret_pct"]),
                 )
                 if classification:
+                    total_anomalies += 1
                     cur.execute(
                         """
                         INSERT INTO anomalies
@@ -135,8 +146,8 @@ def load_data(period: str = "1y"):
 
     conn.commit()
     conn.close()
-    print("Done! Real NSE data & anomalies loaded into signaltrace.db.")
+    print(f"Done! Loaded {len(STOCKS)} stocks, saved offline CSVs to backend/data/, and detected {total_anomalies} anomalies.")
 
 
 if __name__ == "__main__":
-    load_data()
+    load_data(force_refresh=True)

@@ -81,3 +81,18 @@ class ReplayResponse(BaseModel):
     history: List[PricePoint]
     evidence: List[EvidenceItem]
     report_markdown: Optional[str] = None
+
+class SimilarEventItem(BaseModel):
+    date: str
+    return_pct: float
+    z_score: float
+    volume_ratio: float
+    forward_5d_return_pct: float
+
+
+class SimilarEventsResponse(BaseModel):
+    anomaly_id: int
+    symbol: str
+    target_date: str
+    matches: List[SimilarEventItem]
+    avg_5d_forward_return_pct: Optional[float] = None

@@ -47,6 +47,36 @@ DEMO_NEWS = {
             "url": "https://www.reuters.com/world/india/",
         },
     ],
+    ("TMPV.NS", "2026-11-16"): [
+        {
+            "published_at": "2026-11-16T08:45:00+05:30",
+            "headline": "Tata Motors Passenger Vehicles slips sharply on heavy volume amid cautious margin commentary",
+            "source": "Economic Times",
+            "url": "https://economictimes.indiatimes.com/markets/stocks/news",
+        },
+        {
+            "published_at": "2026-11-16T11:30:00+05:30",
+            "headline": "Brokerages flag near-term wholesale demand softness for domestic PV makers",
+            "source": "Mint",
+            "url": "https://www.livemint.com/market/stock-market-news",
+        },
+    ],
+    ("DRREDDY.NS", "2026-10-26"): [
+        {
+            "published_at": "2026-10-26T09:05:00+05:30",
+            "headline": "Dr. Reddy's Laboratories rallies over 6% on strong US generics growth and healthy margins",
+            "source": "Moneycontrol",
+            "url": "https://www.moneycontrol.com/news/business/markets/",
+        },
+    ],
+    ("MARUTI.NS", "2026-10-01"): [
+        {
+            "published_at": "2026-10-01T10:00:00+05:30",
+            "headline": "Nifty Auto drags lower as monthly passenger vehicle dispatch numbers miss street estimates",
+            "source": "Business Standard",
+            "url": "https://www.business-standard.com/markets",
+        },
+    ],
 }
 
 

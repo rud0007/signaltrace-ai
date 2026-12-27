@@ -82,3 +82,67 @@ def run_replay_detection(df: pd.DataFrame, selected_date: str) -> Optional[Dict]
         "classification": classification,
         "signal_tier": tier,
     }
+
+def find_similar_historical_events(
+    df: pd.DataFrame,
+    target_date: str,
+    top_k: int = 3,
+    forward_days: int = 5,
+) -> Dict:
+    """
+    Finds past trading dates (strictly BEFORE target_date) for the same stock
+    with a similar Z-score direction/magnitude and volume ratio, and computes
+    how the stock moved over the next `forward_days` trading days.
+    """
+    computed = compute_indicators(df)
+    if target_date not in computed.index:
+        return {"target_date": target_date, "matches": [], "avg_5d_forward_return_pct": None}
+
+    target_row = computed.loc[target_date]
+    target_z = target_row["z_score"]
+    target_vr = target_row["vol_ratio"]
+
+    if not (pd.notna(target_z) and pd.notna(target_vr)):
+        return {"target_date": target_date, "matches": [], "avg_5d_forward_return_pct": None}
+
+    # Pre-compute forward 5-day return on the full series, then filter strictly to past dates
+    computed["fwd_5d_ret_pct"] = (computed["Close"].shift(-forward_days) / computed["Close"] - 1) * 100
+
+    # Strict anti-leakage: only consider dates at least `forward_days` before target_date
+    target_pos = computed.index.get_loc(target_date)
+    if target_pos <= forward_days:
+        return {"target_date": target_date, "matches": [], "avg_5d_forward_return_pct": None}
+
+    past = computed.iloc[: target_pos - forward_days].dropna(
+        subset=["z_score", "vol_ratio", "fwd_5d_ret_pct"]
+    ).copy()
+
+    # Match same direction (both negative drops or both positive spikes)
+    same_dir = past[np.sign(past["z_score"]) == np.sign(target_z)].copy()
+    if same_dir.empty:
+        return {"target_date": target_date, "matches": [], "avg_5d_forward_return_pct": None}
+
+    # Distance metric combining Z-score closeness and Volume Ratio closeness
+    same_dir["distance"] = (
+        (same_dir["z_score"] - target_z).abs()
+        + 0.5 * (same_dir["vol_ratio"] - target_vr).abs()
+    )
+
+    nearest = same_dir.nsmallest(top_k, "distance")
+    matches = [
+        {
+            "date": dt,
+            "return_pct": round(float(r["return_pct"]), 2),
+            "z_score": round(float(r["z_score"]), 2),
+            "volume_ratio": round(float(r["vol_ratio"]), 2),
+            "forward_5d_return_pct": round(float(r["fwd_5d_ret_pct"]), 2),
+        }
+        for dt, r in nearest.iterrows()
+    ]
+
+    avg_fwd = round(float(nearest["fwd_5d_ret_pct"].mean()), 2) if matches else None
+    return {
+        "target_date": target_date,
+        "matches": matches,
+        "avg_5d_forward_return_pct": avg_fwd,
+    }

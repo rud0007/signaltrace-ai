@@ -8,6 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from ai_engine import generate_investigation_report
 from database import get_db_connection, init_db
 from news_service import fetch_news_for_date
+
+import pandas as pd
+
 from schemas import (
     AnomalyDetail,
     EvidenceItem,
@@ -17,7 +20,9 @@ from schemas import (
     PricePoint,
     ReplayResponse,
     StockSummary,
+    SimilarEventsResponse,
 )
+from anomaly_engine import find_similar_historical_events
 
 
 @asynccontextmanager
@@ -429,4 +434,48 @@ def run_historical_replay(
         history=history,
         evidence=evidence,
         report_markdown=report_md,
+    )
+
+@app.get("/api/anomalies/{anomaly_id}/similar", response_model=SimilarEventsResponse)
+def get_similar_historical_events(anomaly_id: int, top_k: int = Query(default=3, ge=1, le=5)):
+    conn = get_db_connection()
+    anom = conn.execute(
+        "SELECT id, symbol, date FROM anomalies WHERE id = ?",
+        (anomaly_id,),
+    ).fetchone()
+    if not anom:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Anomaly not found")
+
+    rows = conn.execute(
+        """
+        SELECT date, open, high, low, close, volume, sector_close
+        FROM historical_prices
+        WHERE symbol = ?
+        ORDER BY date ASC
+        """,
+        (anom["symbol"],),
+    ).fetchall()
+    conn.close()
+
+    df = pd.DataFrame(
+        [dict(r) for r in rows]
+    ).rename(
+        columns={
+            "open": "Open",
+            "high": "High",
+            "low": "Low",
+            "close": "Close",
+            "volume": "Volume",
+        }
+    ).set_index("date")
+
+    result = find_similar_historical_events(df, anom["date"], top_k=top_k)
+
+    return SimilarEventsResponse(
+        anomaly_id=anomaly_id,
+        symbol=anom["symbol"],
+        target_date=anom["date"],
+        matches=result["matches"],
+        avg_5d_forward_return_pct=result["avg_5d_forward_return_pct"],
     )

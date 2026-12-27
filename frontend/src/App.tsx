@@ -59,12 +59,12 @@ export function App() {
     setBackendError(null);
     try {
       const [stockList, anomalyList] = await Promise.all([api.getStocks(), api.getAnomalies()]);
-      setStocks(stockList);
+     const activeStocks = stockList.filter((s) => s.latest_price !== null);
+setStocks(activeStocks);
       setAnomalies(anomalyList);
-
-      if (stockList.length > 0) {
-        setSelectedSymbol(stockList[0].symbol);
-      }
+if (activeStocks.length > 0) {
+  setSelectedSymbol(activeStocks[0].symbol);
+}
       if (anomalyList.length > 0) {
         await inspectAnomaly(anomalyList[0], false);
       }
@@ -151,7 +151,7 @@ export function App() {
   ];
 
   // Group sector summary stats for top bar
-  const sectors = ["Nifty Auto", "Nifty IT", "Nifty Bank"].map((secName) => {
+  const sectors = ['Nifty Auto', 'Nifty IT', 'Nifty Bank', 'Nifty Pharma'].map((secName) => {
     const secStocks = stocks.filter((s) => s.sector_name === secName);
     const avgRet =
       secStocks.length > 0

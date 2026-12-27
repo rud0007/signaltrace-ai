@@ -8,6 +8,12 @@ load_dotenv()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
+MODEL_FALLBACK_LIST = [
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-3.8-flash",
+]
+
 SYSTEM_PROMPT = """You are a senior financial market forensics analyst for SignalTrace AI.
 STRICT RULES:
 1. Use ONLY the facts provided in the JSON payload below. Do NOT invent numbers, dates, or news.
@@ -15,13 +21,13 @@ STRICT RULES:
 3. Cite exact source names and timestamps for every news item mentioned.
 4. If news_items is empty, explicitly state: "No relevant financial news was found in the retrieval window."
 5. Output exactly these 7 numbered sections:
-   1. What Happened
-   2. Unusual Signals Detected
-   3. Sector Comparison
-   4. Relevant News Identified
-   5. Supporting Evidence
-   6. System Confidence & Signal Strength
-   7. Limitations
+  1. What Happened
+  2. Unusual Signals Detected
+  3. Sector Comparison
+  4. Relevant News Identified
+  5. Supporting Evidence
+  6. System Confidence & Signal Strength
+  7. Limitations
 6. End with: "Disclaimer: This report is automated market analysis, not financial advice."
 """
 
@@ -66,22 +72,27 @@ def generate_investigation_report(payload: Dict) -> Tuple[str, str]:
     if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
         return build_fallback_report(payload), "fallback"
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
     prompt_text = f"{SYSTEM_PROMPT}\n\nJSON PAYLOAD:\n{json.dumps(payload, indent=2)}"
-
     body = {
         "contents": [{"parts": [{"text": prompt_text}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 900},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 500},
     }
 
-    try:
-        resp = httpx.post(url, json=body, timeout=20.0)
-        if resp.status_code == 200:
-            data = resp.json()
-            text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if text:
-                return text, "llm"
-    except Exception:
-        pass
+    with httpx.Client(timeout=4.0) as client:
+        for model_name in MODEL_FALLBACK_LIST:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            try:
+                resp = client.post(url, json=body)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if text:
+                        print(f"[AI Engine] Success with {model_name}")
+                        return text, "llm"
+                else:
+                    print(f"[AI Engine] {model_name} returned {resp.status_code}, trying next...")
+            except Exception as e:
+                print(f"[AI Engine] {model_name} failed ({type(e).__name__}: {e}), trying next...")
 
+    print("[AI Engine] All models unavailable, using deterministic fallback.")
     return build_fallback_report(payload), "fallback"

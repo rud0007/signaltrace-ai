@@ -7,6 +7,8 @@ from dotenv import load_dotenv
 from anomaly_engine import classify_anomaly, compute_indicators
 from database import get_db_connection, init_db
 
+from anomaly_engine import apply_isolation_forest, classify_anomaly, compute_indicators
+
 load_dotenv()
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -97,6 +99,7 @@ def load_data(period: str = "1y", force_refresh: bool = False):
         df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
         merged = df.join(sector_dfs[idx_sym], how="inner").dropna()
         computed = compute_indicators(merged)
+        computed = apply_isolation_forest(computed)
 
         for date_str, row in computed.iterrows():
             cur.execute(
@@ -129,8 +132,8 @@ def load_data(period: str = "1y", force_refresh: bool = False):
                     cur.execute(
                         """
                         INSERT INTO anomalies
-                        (symbol, date, return_pct, z_score, volume_ratio, relative_return, classification, signal_tier)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (symbol, date, return_pct, z_score, volume_ratio, relative_return, classification, signal_tier, ml_confirmed)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             sym,
@@ -141,6 +144,7 @@ def load_data(period: str = "1y", force_refresh: bool = False):
                             round(float(row["rel_return_pct"]), 2),
                             classification,
                             tier,
+                            1 if bool(row["ml_confirmed"]) else 0,
                         ),
                     )
 

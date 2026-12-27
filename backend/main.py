@@ -78,6 +78,7 @@ def _build_anomaly_detail(conn, row) -> AnomalyDetail:
         relative_return_pct=row["relative_return"],
         classification=row["classification"],
         signal_tier=row["signal_tier"],
+        ml_confirmed=bool(row["ml_confirmed"]) if "ml_confirmed" in row.keys() else False,
     )
 
 

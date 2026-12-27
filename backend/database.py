@@ -52,6 +52,7 @@ def init_db() -> None:
             relative_return REAL NOT NULL,
             classification TEXT NOT NULL,
             signal_tier TEXT NOT NULL,
+            ml_confirmed INTEGER DEFAULT 0,
             FOREIGN KEY (symbol) REFERENCES stocks(symbol) ON DELETE CASCADE
         );
 

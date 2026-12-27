@@ -35,7 +35,7 @@ class AnomalyDetail(BaseModel):
     relative_return_pct: float
     classification: str
     signal_tier: str
-
+    ml_confirmed: Optional[bool] = False
 
 class NewsItem(BaseModel):
     timestamp: str

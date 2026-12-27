@@ -1,7 +1,7 @@
 from typing import Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
-
+from sklearn.ensemble import IsolationForest
 
 def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     """
@@ -24,6 +24,32 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["vol_ratio"] = out["Volume"] / out["vol_20"].replace(0, np.nan)
     return out
 
+def apply_isolation_forest(df: pd.DataFrame, contamination: float = 0.05) -> pd.DataFrame:
+    """
+    Runs Isolation Forest on (return_pct, vol_ratio, rel_return_pct) as a
+    secondary multivariate ML confirmation score.
+    Adds `ml_confirmed` (bool) and `ml_score` (float) columns.
+    """
+    out = df.copy()
+    out["ml_confirmed"] = False
+    out["ml_score"] = np.nan
+
+    features = ["return_pct", "vol_ratio", "rel_return_pct"]
+    valid = out[features].replace([np.inf, -np.inf], np.nan).dropna()
+    if len(valid) < 30:
+        return out
+
+    model = IsolationForest(
+        n_estimators=100,
+        contamination=contamination,
+        random_state=42,
+    )
+    preds = model.fit_predict(valid)        # -1 = anomaly, 1 = normal
+    scores = model.decision_function(valid) # lower = more anomalous
+
+    out.loc[valid.index, "ml_confirmed"] = (preds == -1)
+    out.loc[valid.index, "ml_score"] = np.round(scores, 4)
+    return out
 
 def classify_anomaly(
     z_score: float,

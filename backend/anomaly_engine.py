@@ -24,11 +24,16 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["vol_ratio"] = out["Volume"] / out["vol_20"].replace(0, np.nan)
     return out
 
-def apply_isolation_forest(df: pd.DataFrame, contamination: float = 0.05) -> pd.DataFrame:
+def apply_isolation_forest(
+    df: pd.DataFrame,
+    contamination: float = 0.05,
+    train_ratio: float = 0.67,
+) -> pd.DataFrame:
     """
-    Runs Isolation Forest on (return_pct, vol_ratio, rel_return_pct) as a
-    secondary multivariate ML confirmation score.
-    Adds `ml_confirmed` (bool) and `ml_score` (float) columns.
+    Leakage-safe Isolation Forest: fits ONLY on the initial calibration window
+    (first `train_ratio` of valid rows) and predicts strictly on the subsequent
+    unseen period. Calibration rows remain ml_confirmed=False so no in-sample
+    or look-ahead leakage occurs.
     """
     out = df.copy()
     out["ml_confirmed"] = False
@@ -36,7 +41,14 @@ def apply_isolation_forest(df: pd.DataFrame, contamination: float = 0.05) -> pd.
 
     features = ["return_pct", "vol_ratio", "rel_return_pct"]
     valid = out[features].replace([np.inf, -np.inf], np.nan).dropna()
-    if len(valid) < 30:
+    if len(valid) < 40:
+        return out
+
+    split_idx = int(len(valid) * train_ratio)
+    train_df = valid.iloc[:split_idx]
+    test_df = valid.iloc[split_idx:]
+
+    if len(train_df) < 20 or len(test_df) < 5:
         return out
 
     model = IsolationForest(
@@ -44,11 +56,13 @@ def apply_isolation_forest(df: pd.DataFrame, contamination: float = 0.05) -> pd.
         contamination=contamination,
         random_state=42,
     )
-    preds = model.fit_predict(valid)        # -1 = anomaly, 1 = normal
-    scores = model.decision_function(valid) # lower = more anomalous
+    model.fit(train_df)
 
-    out.loc[valid.index, "ml_confirmed"] = (preds == -1)
-    out.loc[valid.index, "ml_score"] = np.round(scores, 4)
+    preds = model.predict(test_df)           # -1 = anomaly, 1 = normal
+    scores = model.decision_function(test_df)
+
+    out.loc[test_df.index, "ml_confirmed"] = (preds == -1)
+    out.loc[test_df.index, "ml_score"] = np.round(scores, 4)
     return out
 
 def classify_anomaly(

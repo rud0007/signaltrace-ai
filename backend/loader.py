@@ -4,10 +4,45 @@ import pandas as pd
 import yfinance as yf
 from dotenv import load_dotenv
 
-from anomaly_engine import classify_anomaly, compute_indicators
 from database import get_db_connection, init_db
 
 from anomaly_engine import apply_isolation_forest, classify_anomaly, compute_indicators
+
+def validate_and_clean_ohlcv(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    """
+    Enforces basic OHLCV data-quality checks:
+    - Removes duplicate dates (keeps latest)
+    - Drops rows with null or non-positive OHLC prices
+    - Drops rows with invalid OHLC relationships (High < Low)
+    - Converts zero/negative volume to NaN so volume ratios stay valid
+    """
+    cleaned = df.copy()
+    initial_len = len(cleaned)
+
+    # 1. Deduplicate dates and sort chronologically
+    cleaned = cleaned[~cleaned.index.duplicated(keep="last")].sort_index()
+
+    # 2. Drop null or non-positive prices
+    price_cols = ["Open", "High", "Low", "Close"]
+    valid_prices = cleaned[price_cols].notna().all(axis=1) & (cleaned[price_cols] > 0).all(axis=1)
+
+    # 3. Drop invalid OHLC (High < Low)
+    valid_hl = cleaned["High"] >= cleaned["Low"]
+
+    cleaned = cleaned[valid_prices & valid_hl].copy()
+
+    # 4. Guard against zero/negative volume (set to NaN instead of 0)
+    if "Volume" in cleaned.columns:
+        zero_vol = (cleaned["Volume"] <= 0).sum()
+        if zero_vol > 0:
+            cleaned.loc[cleaned["Volume"] <= 0, "Volume"] = float("nan")
+            print(f"[Data Quality] {symbol}: replaced {zero_vol} zero/negative volume rows with NaN.")
+
+    dropped = initial_len - len(cleaned)
+    if dropped > 0:
+        print(f"[Data Quality] {symbol}: dropped {dropped} invalid/duplicate OHLCV rows.")
+
+    return cleaned
 
 load_dotenv()
 
@@ -82,9 +117,14 @@ def load_data(period: str = "1y", force_refresh: bool = False):
         print(f"Loading index {idx_sym}...")
         df = _fetch_or_load_df(idx_sym, period, use_offline)
         if not df.empty:
-            sector_dfs[idx_sym] = df[["Close"]].rename(columns={"Close": "sector_close"})
+            idx_df = df[~df.index.duplicated(keep="last")].sort_index()
+            idx_df = idx_df[idx_df["Close"].notna() & (idx_df["Close"] > 0)]
+            sector_dfs[idx_sym] = idx_df[["Close"]].rename(columns={"Close": "sector_close"})
 
     # 3. Load stocks, align dates, run anomaly_engine, and save to SQLite
+    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+    df = validate_and_clean_ohlcv(df, sym)
+    merged = df.join(sector_dfs[idx_sym], how="inner").dropna()
     cur.execute("DELETE FROM historical_prices")
     cur.execute("DELETE FROM anomalies")
 

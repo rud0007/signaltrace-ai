@@ -1,4 +1,4 @@
-from anomaly_engine import find_similar_historical_events, run_replay_detection
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -8,9 +8,10 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai_engine import generate_investigation_report
-from anomaly_engine import find_similar_historical_events
+from anomaly_engine import find_similar_historical_events, run_replay_detection
 from database import get_db_connection, init_db
 from news_service import fetch_news_for_date
+from routes_market import router as market_router
 from schemas import (
     AnomalyDetail,
     EvidenceItem,
@@ -27,7 +28,6 @@ from schemas import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    # Cloud deployment fix: auto-seed if signaltrace.db is empty (e.g. Render/Railway redeploy)
     conn = get_db_connection()
     price_count = conn.execute("SELECT COUNT(*) FROM historical_prices").fetchone()[0]
     news_count = conn.execute("SELECT COUNT(*) FROM news_articles").fetchone()[0]
@@ -57,13 +57,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+ALLOWED_ORIGINS = [origin.strip() for origin in allowed_origins_raw.split(",") if origin.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(market_router)
 
 
 def _get_sector_change_pct(conn, symbol: str, date_str: str) -> Optional[float]:
@@ -376,7 +381,6 @@ def create_investigation(payload: InvestigationRequest):
         conn.close()
         raise HTTPException(status_code=404, detail="Anomaly not found")
 
-    # Race-condition fix: resolve and persist evidence FIRST, then pass snapshot to LLM
     news_rows = _ensure_evidence_for_anomaly(conn, row)
     sector_change = _get_sector_change_pct(conn, row["symbol"], row["date"])
 
@@ -436,7 +440,6 @@ def run_historical_replay(
     sym = symbol.upper()
     conn = get_db_connection()
 
-    # Anti-leakage: strictly filter date <= selected cutoff date
     rows = conn.execute(
         """
         SELECT date, open, high, low, close, volume, sector_close
@@ -451,7 +454,6 @@ def run_historical_replay(
         conn.close()
         raise HTTPException(status_code=404, detail=f"No replay data found for {sym} up to {date}")
 
-    # Last 90 trading days for the frontend chart
     history = [
         PricePoint(
             date=r["date"],
@@ -465,7 +467,6 @@ def run_historical_replay(
         for r in rows[-90:]
     ]
 
-    # Run strict anti-leakage replay detection on truncated DataFrame
     df = (
         pd.DataFrame([dict(r) for r in rows])
         .rename(
@@ -481,7 +482,6 @@ def run_historical_replay(
     )
     replay_result = run_replay_detection(df, date)
 
-    # Check if an anomaly ID exists for evidence/report lookup (cutoff-safe)
     anom_row = conn.execute(
         "SELECT id FROM anomalies WHERE symbol = ? AND date = ?",
         (sym, date),

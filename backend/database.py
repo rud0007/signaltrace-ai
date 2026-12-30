@@ -51,6 +51,7 @@ def init_db() -> None:
                 close REAL NOT NULL,
                 volume INTEGER NOT NULL,
                 sector_close REAL,
+                market_close REAL,
                 UNIQUE(symbol, date),
                 FOREIGN KEY (symbol) REFERENCES stocks(symbol) ON DELETE CASCADE
             );
@@ -63,7 +64,10 @@ def init_db() -> None:
                 z_score REAL NOT NULL,
                 volume_ratio REAL NOT NULL,
                 relative_return REAL NOT NULL,
+                sector_return REAL,
+                market_return REAL,
                 classification TEXT NOT NULL,
+                event_category TEXT,
                 signal_tier TEXT NOT NULL,
                 ml_confirmed INTEGER DEFAULT 0,
                 FOREIGN KEY (symbol) REFERENCES stocks(symbol) ON DELETE CASCADE
@@ -103,6 +107,10 @@ def init_db() -> None:
 
         # Safe migrations for existing DBs
         for stmt in [
+            "ALTER TABLE historical_prices ADD COLUMN market_close REAL",
+            "ALTER TABLE anomalies ADD COLUMN sector_return REAL",
+            "ALTER TABLE anomalies ADD COLUMN market_return REAL",
+            "ALTER TABLE anomalies ADD COLUMN event_category TEXT",
             "ALTER TABLE news_articles ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE investigation_reports ADD COLUMN model_name TEXT",
             "ALTER TABLE investigation_reports ADD COLUMN evidence_snapshot_ids TEXT",

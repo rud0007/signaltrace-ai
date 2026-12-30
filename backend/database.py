@@ -56,7 +56,7 @@ def init_db() -> None:
             FOREIGN KEY (symbol) REFERENCES stocks(symbol) ON DELETE CASCADE
         );
 
-        CREATE TABLE IF NOT EXISTS news_articles (
+       CREATE TABLE IF NOT EXISTS news_articles (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             anomaly_id INTEGER NOT NULL,
             published_at TEXT NOT NULL,
@@ -64,6 +64,7 @@ def init_db() -> None:
             source TEXT NOT NULL,
             url TEXT NOT NULL,
             sentiment TEXT NOT NULL,
+            is_demo INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (anomaly_id) REFERENCES anomalies(id) ON DELETE CASCADE
         );
 
@@ -77,6 +78,14 @@ def init_db() -> None:
         );
         """
     )
+    try:
+        cursor.execute(
+            "ALTER TABLE news_articles ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0"
+        )
+    except sqlite3.OperationalError:
+        pass  # column already exists
+
+
 
     conn.commit()
     conn.close()

@@ -31,11 +31,12 @@ class AnomalyDetail(BaseModel):
     price_change_pct: float
     price_z_score: float
     volume_ratio: float
-    sector_change_pct: float
+    sector_change_pct: Optional[float] = None
     relative_return_pct: float
     classification: str
     signal_tier: str
     ml_confirmed: Optional[bool] = False
+
 
 class NewsItem(BaseModel):
     timestamp: str
@@ -43,6 +44,7 @@ class NewsItem(BaseModel):
     source: str
     url: str
     sentiment: str
+    is_demo: bool = False
 
 
 class EvidenceItem(BaseModel):
@@ -53,6 +55,7 @@ class EvidenceItem(BaseModel):
     source: Optional[str] = None
     url: Optional[str] = None
     sentiment: Optional[str] = None
+    is_demo: bool = False
 
 
 class EvidenceResponse(BaseModel):
@@ -81,6 +84,7 @@ class ReplayResponse(BaseModel):
     history: List[PricePoint]
     evidence: List[EvidenceItem]
     report_markdown: Optional[str] = None
+
 
 class SimilarEventItem(BaseModel):
     date: str

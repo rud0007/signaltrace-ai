@@ -11,7 +11,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 MODEL_FALLBACK_LIST = [
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3.8-flash",
+    "gemini-2.0-flash",
 ]
 
 SYSTEM_PROMPT = """You are a senior financial market forensics analyst for SignalTrace AI.
@@ -75,10 +75,10 @@ def generate_investigation_report(payload: Dict) -> Tuple[str, str]:
     prompt_text = f"{SYSTEM_PROMPT}\n\nJSON PAYLOAD:\n{json.dumps(payload, indent=2)}"
     body = {
         "contents": [{"parts": [{"text": prompt_text}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 500},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 900},
     }
 
-    with httpx.Client(timeout=4.0) as client:
+    with httpx.Client(timeout=10.0) as client:
         for model_name in MODEL_FALLBACK_LIST:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
             try:

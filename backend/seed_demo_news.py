@@ -104,8 +104,8 @@ def seed_news():
             sentiment = score_sentiment(art["headline"])
             cur.execute(
                 """
-                INSERT INTO news_articles (anomaly_id, published_at, headline, source, url, sentiment)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO news_articles (anomaly_id, published_at, headline, source, url, sentiment, is_demo)
+                VALUES (?, ?, ?, ?, ?, ?, 1)
                 """,
                 (
                     anomaly_id,
@@ -130,13 +130,15 @@ def seed_news():
         ).fetchone()
         if row:
             aid = row["id"]
-            existing = cur.execute("SELECT COUNT(*) as c FROM news_articles WHERE anomaly_id = ?", (aid,)).fetchone()["c"]
+            existing = cur.execute(
+                "SELECT COUNT(*) as c FROM news_articles WHERE anomaly_id = ?", (aid,)
+            ).fetchone()["c"]
             if existing == 0:
                 cur.execute("DELETE FROM investigation_reports WHERE anomaly_id = ?", (aid,))
                 cur.execute(
                     """
-                    INSERT INTO news_articles (anomaly_id, published_at, headline, source, url, sentiment)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO news_articles (anomaly_id, published_at, headline, source, url, sentiment, is_demo)
+                    VALUES (?, ?, ?, ?, ?, ?, 1)
                     """,
                     (
                         aid,
@@ -151,7 +153,7 @@ def seed_news():
 
     conn.commit()
     conn.close()
-    print(f"Done! Inserted {inserted} timestamped news articles into signaltrace.db.")
+    print(f"Done! Inserted {inserted} timestamped demo news articles into signaltrace.db.")
 
 
 if __name__ == "__main__":

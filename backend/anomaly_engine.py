@@ -3,26 +3,38 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 
-def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
+BASELINE_WINDOW = 20
+
+
+def compute_indicators(df: pd.DataFrame, window: int = BASELINE_WINDOW) -> pd.DataFrame:
     """
-    Computes daily returns, sector-relative returns, anti-leakage 20-day
-    rolling Z-score, and 20-day volume ratio.
+    Computes daily returns, sector-relative returns, optional broad-market
+    (Nifty 50) returns, anti-leakage rolling Z-score, and robust rolling-median
+    volume ratio.
     Requires columns: Close, Volume, sector_close.
+    Optional column: market_close.
     """
     out = df.copy()
     out["return_pct"] = out["Close"].pct_change() * 100
     out["sector_ret_pct"] = out["sector_close"].pct_change() * 100
     out["rel_return_pct"] = out["return_pct"] - out["sector_ret_pct"]
 
-    # Anti-leakage: .shift(1) excludes today's row from the 20-day baseline
-    out["mu_20"] = out["return_pct"].shift(1).rolling(20).mean()
-    out["sigma_20"] = out["return_pct"].shift(1).rolling(20).std()
-    out["vol_20"] = out["Volume"].shift(1).rolling(20).mean()
+    if "market_close" in out.columns:
+        out["market_ret_pct"] = out["market_close"].pct_change() * 100
+    else:
+        out["market_ret_pct"] = np.nan
+
+    # Anti-leakage: .shift(1) excludes today's row from the baseline window
+    out["mu_20"] = out["return_pct"].shift(1).rolling(window).mean()
+    out["sigma_20"] = out["return_pct"].shift(1).rolling(window).std()
+    # Robust baseline: rolling median resists distortion from single extreme-volume days
+    out["vol_20"] = out["Volume"].shift(1).rolling(window).median()
 
     # Safe division: replace 0 with NaN to prevent inf / -inf values
     out["z_score"] = (out["return_pct"] - out["mu_20"]) / out["sigma_20"].replace(0, np.nan)
     out["vol_ratio"] = out["Volume"] / out["vol_20"].replace(0, np.nan)
     return out
+
 
 def apply_isolation_forest(
     df: pd.DataFrame,
@@ -65,14 +77,62 @@ def apply_isolation_forest(
     out.loc[test_df.index, "ml_score"] = np.round(scores, 4)
     return out
 
+
+def classify_event_category(
+    z_score: float,
+    vol_ratio: float,
+    rel_ret: float,
+    sector_ret: float,
+    market_ret: Optional[float] = None,
+) -> str:
+    """
+    Four-way explainable event classification:
+    - 'Company-specific': Stock diverges sharply from sector and market on high volume.
+    - 'Market-wide': Broad market (Nifty 50) and sector move together in the same direction.
+    - 'Sector-wide': Sector benchmark moves sharply and stock broadly follows it.
+    - 'Mixed / unconfirmed': Conflicting, moderate, or incomplete benchmark evidence.
+    """
+    if not all(np.isfinite([z_score, vol_ratio, rel_ret, sector_ret])):
+        return "Mixed / unconfirmed"
+
+    abs_z = abs(z_score)
+    abs_rr = abs(rel_ret)
+    abs_sec = abs(sector_ret)
+    has_mkt = market_ret is not None and np.isfinite(market_ret)
+
+    # 1. Company-specific divergence
+    if abs_z >= 2.5 and vol_ratio >= 2.0 and abs_rr >= 2.0:
+        return "Company-specific"
+
+    # 2. Broad market-wide move (Nifty 50 + sector moving in same direction as stock)
+    if (
+        has_mkt
+        and abs_z >= 2.5
+        and abs(market_ret) >= 1.5
+        and abs_sec >= 1.5
+        and np.sign(z_score) == np.sign(market_ret)
+        and abs_rr < 2.0
+    ):
+        return "Market-wide"
+
+    # 3. Sector-wide move (sector moves sharply and stock tracks it)
+    if abs_z >= 2.5 and abs_sec >= 2.0 and abs_rr < 1.5:
+        return "Sector-wide"
+
+    return "Mixed / unconfirmed"
+
+
 def classify_anomaly(
     z_score: float,
     vol_ratio: float,
     rel_ret: float,
     sector_ret: float,
+    market_ret: Optional[float] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """
     Applies SignalTrace AI's transparent rule-based Signal Tier classification.
+    Keeps existing tier strings ('High Signal', 'Sector Signal', 'Medium Signal')
+    for backward compatibility with the frontend.
     """
     if not all(np.isfinite([z_score, vol_ratio, rel_ret, sector_ret])):
         return None, None
@@ -80,14 +140,76 @@ def classify_anomaly(
     abs_z = abs(z_score)
     abs_rr = abs(rel_ret)
     abs_sec = abs(sector_ret)
+    has_mkt = market_ret is not None and np.isfinite(market_ret)
 
     if abs_z >= 2.5 and vol_ratio >= 2.0 and abs_rr >= 2.0:
         return "Company-Specific Anomaly", "High Signal"
+    if (
+        has_mkt
+        and abs_z >= 2.5
+        and abs(market_ret) >= 1.5
+        and abs_sec >= 1.5
+        and np.sign(z_score) == np.sign(market_ret)
+        and abs_rr < 2.0
+    ):
+        return "Market-Wide Movement", "Sector Signal"
     if abs_z >= 2.5 and abs_sec >= 2.0 and abs_rr < 1.5:
         return "Sector-Wide Movement", "Sector Signal"
     if abs_z >= 2.5 and (vol_ratio >= 1.8 or abs_rr >= 2.0):
         return "Moderate Anomaly", "Medium Signal"
     return None, None
+
+
+def build_calculation_explanation(
+    return_pct: float,
+    z_score: float,
+    vol_ratio: float,
+    sector_ret: Optional[float],
+    rel_ret: Optional[float],
+    market_ret: Optional[float] = None,
+    window: int = BASELINE_WINDOW,
+) -> Dict:
+    """
+    Returns plain-language formulas and baseline metadata for the UI's
+    'Show calculation' disclosure panel.
+    """
+    sec_str = f"{sector_ret:.2f}%" if sector_ret is not None and np.isfinite(sector_ret) else "unavailable"
+    rel_str = f"{rel_ret:.2f}%" if rel_ret is not None and np.isfinite(rel_ret) else "unavailable"
+    mkt_str = f"{market_ret:.2f}%" if market_ret is not None and np.isfinite(market_ret) else "unavailable"
+
+    return {
+        "calculation_window": window,
+        "anti_leakage_rule": (
+            f"Baselines use the preceding {window} trading sessions (shifted by 1 day) "
+            "so the event day's return and volume never enter their own baseline."
+        ),
+        "metrics": [
+            {
+                "name": "Return Z-Score",
+                "value": round(float(z_score), 2),
+                "formula": f"(Today's Return - {window}-day Mean Return) / {window}-day Std Dev",
+                "plain_english": f"Daily move of {return_pct:.2f}% was {abs(z_score):.2f} standard deviations from its prior {window}-day average.",
+            },
+            {
+                "name": "Volume Ratio",
+                "value": round(float(vol_ratio), 2),
+                "formula": f"Today's Volume / {window}-day Median Volume",
+                "plain_english": f"Trading volume was {vol_ratio:.2f}x the prior {window}-day median (median resists single-day spike distortion).",
+            },
+            {
+                "name": "Sector-Relative Return",
+                "value": round(float(rel_ret), 2) if rel_ret is not None and np.isfinite(rel_ret) else None,
+                "formula": "Stock Daily Return - Sector Index Daily Return",
+                "plain_english": f"Stock moved {return_pct:.2f}% vs. sector benchmark {sec_str} (relative divergence: {rel_str}).",
+            },
+            {
+                "name": "Broad-Market Context (Nifty 50)",
+                "value": round(float(market_ret), 2) if market_ret is not None and np.isfinite(market_ret) else None,
+                "formula": "Nifty 50 (^NSEI) Daily Percentage Change",
+                "plain_english": f"Broad Indian market (Nifty 50) moved {mkt_str} over the same trading session.",
+            },
+        ],
+    }
 
 
 def run_replay_detection(df: pd.DataFrame, selected_date: str) -> Optional[Dict]:
@@ -105,23 +227,45 @@ def run_replay_detection(df: pd.DataFrame, selected_date: str) -> Optional[Dict]
     if not all(pd.notna([row["z_score"], row["vol_ratio"], row["rel_return_pct"], row["sector_ret_pct"]])):
         return None
 
+    market_ret = float(row["market_ret_pct"]) if pd.notna(row["market_ret_pct"]) else None
+
     classification, tier = classify_anomaly(
         float(row["z_score"]),
         float(row["vol_ratio"]),
         float(row["rel_return_pct"]),
         float(row["sector_ret_pct"]),
+        market_ret=market_ret,
+    )
+    event_category = classify_event_category(
+        float(row["z_score"]),
+        float(row["vol_ratio"]),
+        float(row["rel_return_pct"]),
+        float(row["sector_ret_pct"]),
+        market_ret=market_ret,
     )
 
     return {
         "date": selected_date,
         "return_pct": round(float(row["return_pct"]), 2),
         "sector_ret_pct": round(float(row["sector_ret_pct"]), 2),
+        "market_ret_pct": round(market_ret, 2) if market_ret is not None else None,
         "z_score": round(float(row["z_score"]), 2),
         "volume_ratio": round(float(row["vol_ratio"]), 2),
         "relative_return": round(float(row["rel_return_pct"]), 2),
         "classification": classification,
+        "event_category": event_category if classification else None,
         "signal_tier": tier,
+        "calculation_window": BASELINE_WINDOW,
+        "calculation_explanation": build_calculation_explanation(
+            float(row["return_pct"]),
+            float(row["z_score"]),
+            float(row["vol_ratio"]),
+            float(row["sector_ret_pct"]),
+            float(row["rel_return_pct"]),
+            market_ret=market_ret,
+        ),
     }
+
 
 def find_similar_historical_events(
     df: pd.DataFrame,
@@ -145,10 +289,8 @@ def find_similar_historical_events(
     if not (pd.notna(target_z) and pd.notna(target_vr)):
         return {"target_date": target_date, "matches": [], "avg_5d_forward_return_pct": None}
 
-    # Pre-compute forward 5-day return on the full series, then filter strictly to past dates
     computed["fwd_5d_ret_pct"] = (computed["Close"].shift(-forward_days) / computed["Close"] - 1) * 100
 
-    # Strict anti-leakage: only consider dates at least `forward_days` before target_date
     target_pos = computed.index.get_loc(target_date)
     if target_pos <= forward_days:
         return {"target_date": target_date, "matches": [], "avg_5d_forward_return_pct": None}
@@ -157,12 +299,10 @@ def find_similar_historical_events(
         subset=["z_score", "vol_ratio", "fwd_5d_ret_pct"]
     ).copy()
 
-    # Match same direction (both negative drops or both positive spikes)
     same_dir = past[np.sign(past["z_score"]) == np.sign(target_z)].copy()
     if same_dir.empty:
         return {"target_date": target_date, "matches": [], "avg_5d_forward_return_pct": None}
 
-    # Distance metric combining Z-score closeness and Volume Ratio closeness
     same_dir["distance"] = (
         (same_dir["z_score"] - target_z).abs()
         + 0.5 * (same_dir["vol_ratio"] - target_vr).abs()

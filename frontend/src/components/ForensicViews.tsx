@@ -16,14 +16,17 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { ArrowRight, Calendar, ExternalLink } from "lucide-react";
+import { ArrowRight, Calendar } from "lucide-react";
 import type {
   AnomalyDetail,
-  EvidenceItem,
   PricePoint,
   ReplayResponse,
   StockSummary,
 } from "../types";
+// Re-export the extracted EvidenceTimeline so existing consumers continue to work.
+export { EvidenceTimeline } from "./EvidenceTimeline";
+import { EvidenceTimeline as EvidenceTimelineComponent } from "./EvidenceTimeline";
+import { ProvenanceBadge } from "./MarketPulseStrip";
 
 function formatShortDate(isoDate?: string): string {
   if (!isoDate) return "";
@@ -34,6 +37,23 @@ function formatShortDate(isoDate?: string): string {
     month: "short",
     year: "numeric",
   });
+}
+
+/**
+ * Formats an ISO date (YYYY-MM-DD) as "DD Mon YYYY" interpreted in the
+ * Asia/Kolkata timezone, for the IST cutoff banner.
+ */
+function formatISTDate(isoDate?: string): string {
+  if (!isoDate) return "";
+  // Construct midnight IST by anchoring to IST offset (+05:30)
+  const parsed = new Date(`${isoDate}T00:00:00+05:30`);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  }).format(parsed);
 }
 
 const cardStyle: React.CSSProperties = {
@@ -281,13 +301,13 @@ export const StockChartPanel: React.FC<StockChartPanelProps> = ({
             </div>
             <div
               style={{ color: "var(--text-secondary)" }}
-              className="flex flex-wrap items-center gap-4 font-mono text-xs"
+              className="flex flex-wrap items-center gap-4 font-mono text-xs tabular-nums"
             >
               <span>
                 Return{" "}
                 <strong
                   className={
-                    activePointAnomaly.price_change_pct >= 0 ? "text-emerald-500" : "text-rose-500"
+                    activePointAnomaly.price_change_pct >= 0 ? "text-[#10B981]" : "text-[#FB7185]"
                   }
                 >
                   {activePointAnomaly.price_change_pct > 0 ? "+" : ""}
@@ -318,118 +338,6 @@ export const StockChartPanel: React.FC<StockChartPanelProps> = ({
           </button>
         </div>
       )}
-    </div>
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/* 2. EVIDENCE TIMELINE                                                       */
-/* -------------------------------------------------------------------------- */
-interface EvidenceTimelineProps {
-  events: EvidenceItem[];
-  loading?: boolean;
-}
-
-export const EvidenceTimeline: React.FC<EvidenceTimelineProps> = ({ events, loading }) => {
-  if (loading) {
-    return (
-      <div
-        style={{ ...cardStyle, color: "var(--text-secondary)" }}
-        className="rounded-xl border p-6 text-xs"
-      >
-        Loading chronological evidence...
-      </div>
-    );
-  }
-
-  if (!events.length) {
-    return (
-      <div
-        style={{ ...cardStyle, color: "var(--text-secondary)" }}
-        className="rounded-xl border p-6 text-xs"
-      >
-        No evidence entries recorded for this event window.
-      </div>
-    );
-  }
-
-  const formatTimeLabel = (ts: string) => {
-    const timeMatch = ts.match(/(\d{2}:\d{2})/);
-    return timeMatch ? timeMatch[1] : ts;
-  };
-
-  return (
-    <div style={cardStyle} className="rounded-xl border">
-      {events.map((ev, idx) => {
-        const isFact = ev.event_type === "quantitative_fact";
-        const isDemo = Boolean(ev.is_demo) || Boolean(ev.url && ev.url.includes("example.com"));
-
-        return (
-          <div
-            key={`${ev.timestamp}-${idx}`}
-            style={{ borderColor: "var(--border-hairline)" }}
-            className="grid grid-cols-1 gap-2 border-b p-5 last:border-b-0 sm:grid-cols-[88px_1fr] sm:gap-6"
-          >
-            <div style={{ color: "var(--text-secondary)" }} className="font-mono text-xs">
-              {formatTimeLabel(ev.timestamp)}
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                {isFact ? (
-                  <span className="font-medium text-amber-500">Market fact</span>
-                ) : (
-                  <span style={{ color: "var(--text-secondary)" }} className="font-medium">
-                    News: <strong>{ev.source || "Financial Press"}</strong>
-                  </span>
-                )}
-
-                {ev.sentiment && (
-                  <span
-                    className={`font-medium ${
-                      ev.sentiment === "Negative"
-                        ? "text-rose-500"
-                        : ev.sentiment === "Positive"
-                        ? "text-emerald-500"
-                        : "text-slate-400"
-                    }`}
-                  >
-                    Sentiment: {ev.sentiment}
-                  </span>
-                )}
-
-                {isDemo && (
-                  <span
-                    style={{
-                      borderColor: "var(--border-hairline)",
-                      color: "var(--text-secondary)",
-                    }}
-                    className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
-                  >
-                    Demo data
-                  </span>
-                )}
-              </div>
-
-              <div className="text-sm font-semibold">{ev.title}</div>
-              <p style={{ color: "var(--text-secondary)" }} className="text-xs leading-relaxed">
-                {ev.details}
-              </p>
-
-              {ev.url && (
-                <a
-                  href={ev.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 pt-1 text-xs font-medium text-blue-500 hover:underline"
-                >
-                  Open source article <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
-          </div>
-        );
-      })}
     </div>
   );
 };
@@ -540,8 +448,8 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
                       {formatShortDate(a.date).replace(/\s\d{4}$/, "")}
                     </td>
                     <td
-                      className={`px-5 py-3.5 text-right font-mono font-medium ${
-                        a.price_change_pct >= 0 ? "text-emerald-500" : "text-rose-500"
+                      className={`px-5 py-3.5 text-right font-mono font-medium tabular-nums ${
+                        a.price_change_pct >= 0 ? "text-[#10B981]" : "text-[#FB7185]"
                       }`}
                     >
                       {a.price_change_pct > 0 ? "+" : ""}
@@ -575,20 +483,35 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
 
       {replayData && (
         <div className="space-y-5 pt-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-500">
+          {/* ── IST cutoff banner ──────────────────────────────────────────── */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-4 py-3 text-xs text-[#F59E0B]">
             <span className="inline-flex items-center gap-2 font-medium">
               <Calendar className="h-4 w-4" />
-              {replayData.banner || `Historical cutoff enforced as of ${replayData.as_of_date}`}
+              Frozen at 15:30 IST, {formatISTDate(replayData.as_of_date)}
             </span>
             <span className="font-mono text-[11px]">No future data used</span>
           </div>
 
+          {/* ── Provenance badges ──────────────────────────────────────────── */}
+          {replayData.data_mode && Object.keys(replayData.data_mode).length > 0 && (
+            <div className="flex flex-wrap items-center gap-3">
+              {Object.entries(replayData.data_mode).map(([key, value]) => (
+                <ProvenanceBadge
+                  key={key}
+                  label={key.charAt(0).toUpperCase() + key.slice(1)}
+                  mode={value}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* ── Signal metrics grid ────────────────────────────────────────── */}
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
             <div style={cardStyle} className="rounded-xl border p-4">
               <div style={{ color: "var(--text-secondary)" }} className="text-xs">
                 Replayed stock
               </div>
-              <div className="mt-1.5 font-mono text-lg font-semibold">
+              <div className="mt-1.5 font-mono text-lg font-semibold tabular-nums">
                 {replayData.symbol.replace(".NS", "")}
               </div>
             </div>
@@ -596,7 +519,11 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
               <div style={{ color: "var(--text-secondary)" }} className="text-xs">
                 Signal on {replayData.as_of_date}
               </div>
-              <div className="mt-1.5 text-lg font-semibold text-rose-500">
+              <div
+                className={`mt-1.5 text-lg font-semibold ${
+                  replayData.anomaly ? "text-[#FB7185]" : "text-slate-400"
+                }`}
+              >
                 {replayData.anomaly ? replayData.anomaly.signal_tier : "No flag"}
               </div>
             </div>
@@ -604,22 +531,25 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
               <div style={{ color: "var(--text-secondary)" }} className="text-xs">
                 Z-score
               </div>
-              <div className="mt-1.5 font-mono text-lg font-semibold">
-                {replayData.anomaly ? replayData.anomaly.price_z_score.toFixed(2) : "—"}
+              <div className="mt-1.5 font-mono text-lg font-semibold tabular-nums">
+                {replayData.anomaly != null
+                  ? replayData.anomaly.price_z_score.toFixed(2)
+                  : "—"}
               </div>
             </div>
             <div style={cardStyle} className="rounded-xl border p-4">
               <div style={{ color: "var(--text-secondary)" }} className="text-xs">
                 vs sector
               </div>
-              <div className="mt-1.5 font-mono text-lg font-semibold">
-                {replayData.anomaly
+              <div className="mt-1.5 font-mono text-lg font-semibold tabular-nums">
+                {replayData.anomaly != null
                   ? `${replayData.anomaly.relative_return_pct > 0 ? "+" : ""}${replayData.anomaly.relative_return_pct.toFixed(2)}%`
                   : "—"}
               </div>
             </div>
           </div>
 
+          {/* ── Price window chart ─────────────────────────────────────────── */}
           <div style={cardStyle} className="rounded-xl border p-5">
             <div style={{ color: "var(--text-secondary)" }} className="mb-3 text-xs font-medium">
               Price window ending {formatShortDate(replayData.as_of_date)}
@@ -658,14 +588,37 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
             </div>
           </div>
 
+          {/* ── Evidence timeline ──────────────────────────────────────────── */}
           {replayData.evidence.length > 0 && (
             <div className="space-y-3">
               <div style={{ color: "var(--text-secondary)" }} className="text-xs font-medium">
                 Evidence available up to {formatShortDate(replayData.as_of_date)}
               </div>
-              <EvidenceTimeline events={replayData.evidence} />
+              <EvidenceTimelineComponent
+                events={replayData.evidence}
+                marketContext={replayData.market_context ?? []}
+                dataMode={replayData.data_mode}
+              />
             </div>
           )}
+
+          {/* ── AI investigation report ────────────────────────────────────── */}
+          <div style={cardStyle} className="rounded-xl border p-5 space-y-3">
+            <div style={{ color: "var(--text-secondary)" }} className="text-xs font-medium">
+              Investigation report
+            </div>
+            {replayData.report_markdown ? (
+              <div className="whitespace-pre-line text-sm leading-relaxed">
+                {replayData.report_markdown}
+              </div>
+            ) : (
+              <p style={{ color: "var(--text-secondary)" }} className="text-xs">
+                No report was generated for this replay. Run an investigation from the{" "}
+                <strong>Investigations</strong> tab to produce a full AI-grounded report for this
+                anomaly.
+              </p>
+            )}
+          </div>
         </div>
       )}
     </div>

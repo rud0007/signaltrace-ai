@@ -59,6 +59,9 @@ export interface EvidenceResponse {
   symbol: string;
   date: string;
   events: EvidenceItem[];
+  market_context: EvidenceItem[];
+  cutoff_timestamp: string | null;
+  data_mode: Record<string, string> | null;
 }
 
 export interface InvestigationResponse {
@@ -76,6 +79,8 @@ export interface ReplayResponse {
   history: PricePoint[];
   evidence: EvidenceItem[];
   report_markdown: string | null;
+  market_context: EvidenceItem[];
+  data_mode: Record<string, string> | null;
 }
 
 export interface SimilarEventItem {
@@ -119,4 +124,74 @@ export interface SystemHealth {
     market_data_mode: string;
     ai_mode: string;
   };
+}
+
+export interface MarketSummary {
+  market_date: string | null;
+  tracked_stocks: number;
+  total_anomalies: number;
+  latest_day_anomalies: number;
+  anomalies_by_tier: Record<string, number>;
+  retrieved_at: string;
+  data_freshness: {
+    latest_market_date: string | null;
+    age_days: number | null;
+    is_stale: boolean | null;
+    stale_after_days: number;
+    market_timezone: string;
+    checked_at: string;
+  };
+  data_mode: { prices: string; news: string; ai: string };
+}
+
+export interface HeatmapSector {
+  sector_name: string;
+  sector_index_symbol: string;
+  anomaly_count: number;
+  avg_return_pct: number | null;
+  avg_relative_gap_pct: number | null;
+  anomalies_by_tier: Record<string, number>;
+}
+
+export interface HeatmapResponse {
+  total_anomalies: number;
+  sectors: HeatmapSector[];
+}
+
+export interface StockMetrics {
+  symbol: string;
+  market_date: string | null;
+  return_pct: number | null;
+  return_zscore: number | null;
+  volume_ratio: number | null;
+  sector_return_pct: number | null;
+  relative_return_pct: number | null;
+  calculation_window: number;
+  retrieved_at: string;
+}
+
+export interface PeerItem {
+  symbol: string;
+  company_name: string;
+  is_subject: boolean;
+  daily_return_pct: number | null;
+  relative_gap_pct: number | null;
+  volume_ratio: number | null;
+}
+
+export interface PeersResponse {
+  anomaly_id: number;
+  symbol: string;
+  date: string;
+  sector_name: string;
+  sector_return_pct: number | null;
+  market_return_pct: number | null;
+  event_category: string | null;
+  peer_median_return_pct: number | null;
+  verdict: string | null;
+  peer_count: number;
+  peer_universe: number;
+  peer_coverage: number | null;
+  verdict_basis: string;
+  peers: PeerItem[];
 }

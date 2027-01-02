@@ -1,3 +1,4 @@
+# ./venv/bin/python -m uvicorn main:app --reload
 import json
 import os
 import re

@@ -1,3 +1,12 @@
+"""
+============================================================================
+SignalTrace AI - FastAPI Application & Forensic Endpoints
+============================================================================
+Exposes REST APIs for NSE stocks, anomaly screening, evidence timelines,
+grounded AI investigation reports, similar historical signatures, and
+anti-leakage point-in-time historical replay.
+"""
+
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -57,8 +66,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
-ALLOWED_ORIGINS = [origin.strip() for origin in allowed_origins_raw.split(",") if origin.strip()]
+allowed_origins_raw = os.getenv(
+    "ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+)
+ALLOWED_ORIGINS = [
+    origin.strip() for origin in allowed_origins_raw.split(",") if origin.strip()
+]
 
 app.add_middleware(
     CORSMiddleware,
@@ -89,6 +102,24 @@ def _get_sector_change_pct(conn, symbol: str, date_str: str) -> Optional[float]:
     return None
 
 
+def _get_market_change_pct(conn, symbol: str, date_str: str) -> Optional[float]:
+    rows = conn.execute(
+        """
+        SELECT date, market_close
+        FROM historical_prices
+        WHERE symbol = ? AND date <= ?
+        ORDER BY date DESC
+        LIMIT 2
+        """,
+        (symbol, date_str),
+    ).fetchall()
+    if len(rows) == 2 and rows[0]["market_close"] and rows[1]["market_close"]:
+        prev_close = rows[1]["market_close"]
+        curr_close = rows[0]["market_close"]
+        return round(((curr_close - prev_close) / prev_close) * 100, 2)
+    return None
+
+
 def _compute_latest_indicators(conn, symbol: str):
     """Compute latest trading day's return, 20-day return Z-score, and 20-day volume ratio."""
     rows = conn.execute(
@@ -107,23 +138,39 @@ def _compute_latest_indicators(conn, symbol: str):
     df = pd.DataFrame([dict(r) for r in reversed(rows)])
     df["ret"] = df["close"].pct_change() * 100.0
     latest_price = round(float(df["close"].iloc[-1]), 2)
-    latest_ret = round(float(df["ret"].iloc[-1]), 2) if pd.notna(df["ret"].iloc[-1]) else None
+    latest_ret = (
+        round(float(df["ret"].iloc[-1]), 2) if pd.notna(df["ret"].iloc[-1]) else None
+    )
 
     hist_rets = df["ret"].iloc[:-1].dropna()
     latest_z = None
-    if len(hist_rets) >= 5 and hist_rets.std() and hist_rets.std() > 0 and latest_ret is not None:
+    if (
+        len(hist_rets) >= 5
+        and hist_rets.std()
+        and hist_rets.std() > 0
+        and latest_ret is not None
+    ):
         latest_z = round(float((latest_ret - hist_rets.mean()) / hist_rets.std()), 2)
 
     hist_vols = df["volume"].iloc[:-1]
     latest_vol_ratio = None
-    if len(hist_vols) >= 5 and hist_vols.mean() and hist_vols.mean() > 0:
-        latest_vol_ratio = round(float(df["volume"].iloc[-1] / hist_vols.mean()), 2)
+    if len(hist_vols) >= 5 and hist_vols.median() and hist_vols.median() > 0:
+        latest_vol_ratio = round(float(df["volume"].iloc[-1] / hist_vols.median()), 2)
 
     return latest_price, latest_ret, latest_z, latest_vol_ratio
 
 
 def _build_anomaly_detail(conn, row) -> AnomalyDetail:
-    sector_change = _get_sector_change_pct(conn, row["symbol"], row["date"])
+    sector_change = (
+        row["sector_return"]
+        if "sector_return" in row.keys() and row["sector_return"] is not None
+        else _get_sector_change_pct(conn, row["symbol"], row["date"])
+    )
+    market_change = (
+        row["market_return"]
+        if "market_return" in row.keys() and row["market_return"] is not None
+        else _get_market_change_pct(conn, row["symbol"], row["date"])
+    )
     return AnomalyDetail(
         id=row["id"],
         symbol=row["symbol"],
@@ -132,6 +179,7 @@ def _build_anomaly_detail(conn, row) -> AnomalyDetail:
         price_z_score=row["z_score"],
         volume_ratio=row["volume_ratio"],
         sector_change_pct=sector_change,
+        market_return_pct=market_change,
         relative_return_pct=row["relative_return"],
         classification=row["classification"],
         signal_tier=row["signal_tier"],
@@ -139,7 +187,9 @@ def _build_anomaly_detail(conn, row) -> AnomalyDetail:
     )
 
 
-def _ensure_evidence_for_anomaly(conn, row, cutoff_date: Optional[str] = None) -> List[dict]:
+def _ensure_evidence_for_anomaly(
+    conn, row, cutoff_date: Optional[str] = None
+) -> List[dict]:
     """Resolve and persist evidence before report generation to prevent race conditions."""
     anomaly_id = row["id"]
     if cutoff_date:
@@ -159,7 +209,9 @@ def _ensure_evidence_for_anomaly(conn, row, cutoff_date: Optional[str] = None) -
 
     news_items = [dict(n) for n in cached_news]
     if not news_items:
-        fetched = fetch_news_for_date(row["company_name"], row["date"], max_items=5)
+        fetched = fetch_news_for_date(
+            row["company_name"], row["date"], max_items=5, symbol=row["symbol"]
+        )
         for item in fetched:
             if cutoff_date and item["published_at"][:10] > cutoff_date:
                 continue
@@ -197,7 +249,9 @@ def list_stocks():
     result: List[StockSummary] = []
 
     for s in stocks:
-        latest_price, latest_ret, latest_z, latest_vol_ratio = _compute_latest_indicators(conn, s["symbol"])
+        latest_price, latest_ret, latest_z, latest_vol_ratio = (
+            _compute_latest_indicators(conn, s["symbol"])
+        )
 
         anom = conn.execute(
             """
@@ -244,7 +298,9 @@ def get_stock_history(symbol: str, days: int = Query(default=90, ge=1, le=1000))
     conn.close()
 
     if not rows:
-        raise HTTPException(status_code=404, detail=f"No price history found for {symbol}")
+        raise HTTPException(
+            status_code=404, detail=f"No price history found for {symbol}"
+        )
 
     return [
         PricePoint(
@@ -254,7 +310,9 @@ def get_stock_history(symbol: str, days: int = Query(default=90, ge=1, le=1000))
             low=round(r["low"], 2),
             close=round(r["close"], 2),
             volume=int(r["volume"]),
-            sector_close=round(r["sector_close"], 2) if r["sector_close"] is not None else None,
+            sector_close=(
+                round(r["sector_close"], 2) if r["sector_close"] is not None else None
+            ),
         )
         for r in reversed(rows)
     ]
@@ -296,7 +354,9 @@ def get_anomaly(anomaly_id: int):
 
 
 @app.get("/api/anomalies/{anomaly_id}/evidence", response_model=EvidenceResponse)
-def get_anomaly_evidence(anomaly_id: int, cutoff_date: Optional[str] = Query(default=None)):
+def get_anomaly_evidence(
+    anomaly_id: int, cutoff_date: Optional[str] = Query(default=None)
+):
     conn = get_db_connection()
     row = conn.execute(
         """
@@ -318,13 +378,13 @@ def get_anomaly_evidence(anomaly_id: int, cutoff_date: Optional[str] = Query(def
     events: List[EvidenceItem] = []
     for n in news_items:
         is_demo = bool(n.get("is_demo", 0))
-        prefix = "[DEMO] " if is_demo else ""
         events.append(
             EvidenceItem(
                 timestamp=n["published_at"],
                 event_type="news",
-                title=f"{prefix}{n['headline']}",
-                details=f"Source: {n['source']} | Sentiment: {n['sentiment']}" + (" | Demo Data" if is_demo else ""),
+                title=n["headline"],
+                details=f"Source: {n['source']} | Sentiment: {n['sentiment']}"
+                + (" | Demo Data" if is_demo else ""),
                 source=n["source"],
                 url=n["url"],
                 sentiment=n["sentiment"],
@@ -355,18 +415,19 @@ def get_anomaly_evidence(anomaly_id: int, cutoff_date: Optional[str] = Query(def
 def create_investigation(payload: InvestigationRequest):
     conn = get_db_connection()
 
-    existing = conn.execute(
-        "SELECT * FROM investigation_reports WHERE anomaly_id = ?",
-        (payload.anomaly_id,),
-    ).fetchone()
-    if existing:
-        conn.close()
-        return InvestigationResponse(
-            anomaly_id=existing["anomaly_id"],
-            report_markdown=existing["report_markdown"],
-            generation_mode=existing["generation_mode"],
-            created_at=existing["created_at"],
-        )
+    if not payload.force_regenerate:
+        existing = conn.execute(
+            "SELECT * FROM investigation_reports WHERE anomaly_id = ?",
+            (payload.anomaly_id,),
+        ).fetchone()
+        if existing:
+            conn.close()
+            return InvestigationResponse(
+                anomaly_id=existing["anomaly_id"],
+                report_markdown=existing["report_markdown"],
+                generation_mode=existing["generation_mode"],
+                created_at=existing["created_at"],
+            )
 
     row = conn.execute(
         """
@@ -413,13 +474,15 @@ def create_investigation(payload: InvestigationRequest):
 
     report_md, mode = generate_investigation_report(llm_payload)
     now = datetime.now(timezone.utc).isoformat()
+    snapshot_ids = ",".join(str(n["id"]) for n in news_rows if "id" in n)
 
     conn.execute(
         """
-        INSERT OR REPLACE INTO investigation_reports (anomaly_id, report_markdown, generation_mode, created_at)
-        VALUES (?, ?, ?, ?)
+        INSERT OR REPLACE INTO investigation_reports
+        (anomaly_id, report_markdown, generation_mode, created_at, evidence_snapshot_ids)
+        VALUES (?, ?, ?, ?, ?)
         """,
-        (payload.anomaly_id, report_md, mode, now),
+        (payload.anomaly_id, report_md, mode, now, snapshot_ids),
     )
     conn.commit()
     conn.close()
@@ -434,15 +497,15 @@ def create_investigation(payload: InvestigationRequest):
 
 @app.get("/api/replay", response_model=ReplayResponse)
 def run_historical_replay(
-    symbol: str = Query(..., example="M&M.NS"),
-    date: str = Query(..., example="2025-11-10"),
+    symbol: str = Query(..., example="SBIN.NS"),
+    date: str = Query(..., example="2026-12-16"),
 ):
     sym = symbol.upper()
     conn = get_db_connection()
 
     rows = conn.execute(
         """
-        SELECT date, open, high, low, close, volume, sector_close
+        SELECT date, open, high, low, close, volume, sector_close, market_close
         FROM historical_prices
         WHERE symbol = ? AND date <= ?
         ORDER BY date ASC
@@ -452,7 +515,9 @@ def run_historical_replay(
 
     if not rows:
         conn.close()
-        raise HTTPException(status_code=404, detail=f"No replay data found for {sym} up to {date}")
+        raise HTTPException(
+            status_code=404, detail=f"No replay data found for {sym} up to {date}"
+        )
 
     history = [
         PricePoint(
@@ -462,7 +527,9 @@ def run_historical_replay(
             low=round(r["low"], 2),
             close=round(r["close"], 2),
             volume=int(r["volume"]),
-            sector_close=round(r["sector_close"], 2) if r["sector_close"] is not None else None,
+            sector_close=(
+                round(r["sector_close"], 2) if r["sector_close"] is not None else None
+            ),
         )
         for r in rows[-90:]
     ]
@@ -497,6 +564,7 @@ def run_historical_replay(
             price_z_score=replay_result["z_score"],
             volume_ratio=replay_result["volume_ratio"],
             sector_change_pct=replay_result["sector_ret_pct"],
+            market_return_pct=replay_result.get("market_ret_pct"),
             relative_return_pct=replay_result["relative_return"],
             classification=replay_result["classification"],
             signal_tier=replay_result["signal_tier"],
@@ -535,7 +603,9 @@ def run_historical_replay(
 
 
 @app.get("/api/anomalies/{anomaly_id}/similar", response_model=SimilarEventsResponse)
-def get_similar_historical_events(anomaly_id: int, top_k: int = Query(default=3, ge=1, le=5)):
+def get_similar_historical_events(
+    anomaly_id: int, top_k: int = Query(default=3, ge=1, le=5)
+):
     conn = get_db_connection()
     anom = conn.execute(
         "SELECT id, symbol, date FROM anomalies WHERE id = ?",

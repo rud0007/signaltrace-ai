@@ -1,3 +1,11 @@
+"""
+============================================================================
+SignalTrace AI - SQLite Connection & Schema Management
+============================================================================
+Anchors the default SQLite database path inside the `backend/` directory so
+running Uvicorn from any working directory always connects to the populated DB.
+"""
+
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -6,7 +14,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DB_PATH = Path(os.getenv("DATABASE_PATH", "signaltrace.db"))
+DEFAULT_DB = Path(__file__).resolve().parent / "signaltrace.db"
+DB_PATH = Path(os.getenv("DATABASE_PATH", str(DEFAULT_DB)))
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -96,7 +105,6 @@ def init_db() -> None:
                 FOREIGN KEY (anomaly_id) REFERENCES anomalies(id) ON DELETE CASCADE
             );
 
-            -- Performance indexes
             CREATE INDEX IF NOT EXISTS idx_prices_symbol_date ON historical_prices(symbol, date DESC);
             CREATE INDEX IF NOT EXISTS idx_anomalies_symbol_date ON anomalies(symbol, date DESC);
             CREATE INDEX IF NOT EXISTS idx_anomalies_date ON anomalies(date DESC);
@@ -105,7 +113,7 @@ def init_db() -> None:
             """
         )
 
-        # Safe migrations for existing DBs
+        # Safe column migrations for existing SQLite databases
         for stmt in [
             "ALTER TABLE historical_prices ADD COLUMN market_close REAL",
             "ALTER TABLE anomalies ADD COLUMN sector_return REAL",

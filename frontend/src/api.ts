@@ -1,24 +1,35 @@
-//
+/**
+ * ============================================================================
+ * SignalTrace AI - Centralized REST API Client
+ * ============================================================================
+ * Connects directly to all FastAPI endpoints in `main.py` and `routes_market.py`.
+ */
+
 import type {
   AnomalyDetail,
   EvidenceResponse,
   InvestigationResponse,
   PricePoint,
   ReplayResponse,
+  SectorBenchmark,
+  SimilarEventsResponse,
   StockSummary,
+  SystemHealth,
 } from "./types";
 
-const BASE_URL = "http://127.0.0.1:8000";
+const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
+
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "API request failed" }));
     throw new Error(err.detail || `HTTP ${res.status}`);
   }
+
   return res.json();
 }
 
@@ -26,7 +37,9 @@ export const api = {
   getStocks: () => request<StockSummary[]>("/api/stocks"),
 
   getStockHistory: (symbol: string, days = 90) =>
-    request<PricePoint[]>(`/api/stocks/${encodeURIComponent(symbol)}/history?days=${days}`),
+    request<PricePoint[]>(
+      `/api/stocks/${encodeURIComponent(symbol)}/history?days=${days}`
+    ),
 
   getAnomalies: (symbol?: string, tier?: string) => {
     const params = new URLSearchParams();
@@ -36,19 +49,32 @@ export const api = {
     return request<AnomalyDetail[]>(`/api/anomalies${qs ? `?${qs}` : ""}`);
   },
 
-  getAnomalyDetail: (id: number) => request<AnomalyDetail>(`/api/anomalies/${id}`),
+  getAnomalyDetail: (id: number) =>
+    request<AnomalyDetail>(`/api/anomalies/${id}`),
 
   getAnomalyEvidence: (id: number) =>
     request<EvidenceResponse>(`/api/anomalies/${id}/evidence`),
 
-  createInvestigation: (anomalyId: number) =>
+  createInvestigation: (anomalyId: number, forceRegenerate = false) =>
     request<InvestigationResponse>("/api/investigations", {
       method: "POST",
-      body: JSON.stringify({ anomaly_id: anomalyId }),
+      body: JSON.stringify({
+        anomaly_id: anomalyId,
+        force_regenerate: forceRegenerate,
+      }),
     }),
 
   runReplay: (symbol: string, date: string) =>
     request<ReplayResponse>(
       `/api/replay?symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(date)}`
     ),
+
+  getSimilarAnomalies: (id: number) =>
+    request<SimilarEventsResponse>(`/api/anomalies/${id}/similar`).catch(() => null),
+
+  getMarketSectors: () =>
+    request<SectorBenchmark[]>("/api/market/sectors").catch(() => []),
+
+  getSystemHealth: () =>
+    request<SystemHealth>("/api/system/health").catch(() => null),
 };

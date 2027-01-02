@@ -1,3 +1,11 @@
+"""
+============================================================================
+SignalTrace AI - Pydantic Request & Response Contracts
+============================================================================
+Defines validated API schemas including broad-market return context and
+optional `force_regenerate` support on investigation reports.
+"""
+
 from typing import List, Optional
 from pydantic import BaseModel
 
@@ -32,6 +40,7 @@ class AnomalyDetail(BaseModel):
     price_z_score: float
     volume_ratio: float
     sector_change_pct: Optional[float] = None
+    market_return_pct: Optional[float] = None
     relative_return_pct: float
     classification: str
     signal_tier: str
@@ -67,6 +76,7 @@ class EvidenceResponse(BaseModel):
 
 class InvestigationRequest(BaseModel):
     anomaly_id: int
+    force_regenerate: bool = False
 
 
 class InvestigationResponse(BaseModel):

@@ -1,4 +1,11 @@
-// it will check that every JSON data is in correct formate or not
+/**
+ * ============================================================================
+ * SignalTrace AI - Shared TypeScript Data Contracts
+ * ============================================================================
+ * Strictly mirrors the FastAPI Pydantic schemas in `backend/schemas.py` and
+ * `backend/routes_market.py`.
+ */
+
 export interface StockSummary {
   symbol: string;
   company_name: string;
@@ -28,10 +35,12 @@ export interface AnomalyDetail {
   price_change_pct: number;
   price_z_score: number;
   volume_ratio: number;
-  sector_change_pct: number;
+  sector_change_pct: number | null;
+  market_return_pct?: number | null;
   relative_return_pct: number;
   classification: string;
   signal_tier: string;
+  ml_confirmed?: boolean;
 }
 
 export interface EvidenceItem {
@@ -42,6 +51,7 @@ export interface EvidenceItem {
   source?: string | null;
   url?: string | null;
   sentiment?: string | null;
+  is_demo?: boolean;
 }
 
 export interface EvidenceResponse {
@@ -66,4 +76,47 @@ export interface ReplayResponse {
   history: PricePoint[];
   evidence: EvidenceItem[];
   report_markdown: string | null;
+}
+
+export interface SimilarEventItem {
+  date: string;
+  return_pct: number;
+  z_score: number;
+  volume_ratio: number;
+  forward_5d_return_pct: number;
+}
+
+export interface SimilarEventsResponse {
+  anomaly_id: number;
+  symbol: string;
+  target_date: string;
+  matches: SimilarEventItem[];
+  avg_5d_forward_return_pct: number | null;
+}
+
+export interface SectorBenchmark {
+  sector_name: string;
+  sector_index_symbol: string;
+  market_date: string | null;
+  sector_return_pct: number | null;
+  source_basis: string;
+}
+
+export interface SystemHealth {
+  status: string;
+  database: string;
+  counts: {
+    stocks: number;
+    historical_prices: number;
+    anomalies: number;
+    news_articles: number;
+  };
+  data_freshness: {
+    latest_market_date: string | null;
+    checked_at: string;
+  };
+  dependencies: {
+    market_data_mode: string;
+    ai_mode: string;
+  };
 }

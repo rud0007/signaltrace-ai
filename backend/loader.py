@@ -78,8 +78,12 @@ def _fetch_or_load_df(symbol: str, period: str, use_offline: bool) -> pd.DataFra
     if use_offline and csv_file.exists():
         return pd.read_csv(csv_file, index_col="Date")
 
-    df = yf.download(symbol, period=period, auto_adjust=False, progress=False)
-    if df.empty:
+    try:
+        df = yf.download(symbol, period=period, auto_adjust=False, progress=False)
+    except Exception as exc:  # provider outage, rate limit, network error
+        print(f"Live download raised for {symbol} ({type(exc).__name__}: {exc}); trying offline CSV.")
+        df = pd.DataFrame()
+    if df is None or df.empty:
         if csv_file.exists():
             print(f"Live download failed for {symbol}; using offline CSV fallback.")
             return pd.read_csv(csv_file, index_col="Date")

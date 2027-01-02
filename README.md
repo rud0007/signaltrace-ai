@@ -59,3 +59,14 @@ Core Forensics & Replay:
 - GET /api/investigations/{anomaly_id}/export?format=md — downloadable Markdown forensic report
 
 Tests (from `backend/`): `pip install -r requirements-dev.txt` then `pytest`. They use a temporary SQLite file.
+
+## Methodology Notes
+
+- **One metric engine.** `anomaly_engine.compute_indicators()` is the only place return, sector-relative return, Z-score (20-session baseline, shifted one day) and volume ratio (vs. 20-session median) are computed. The loader, replay, similar-events, `/api/stocks`, `/api/stocks/{symbol}/metrics` and `/api/anomalies/{id}/peers` all call it.
+- **Missing data is `null`.** Short history (<21 sessions), zero standard deviation, zero or missing volume, missing or non-positive prices and missing benchmarks yield `null`, never `0.0`.
+- **Replay cutoff.** `GET /api/replay` (and `cutoff_date` on the evidence endpoint) keep only news published at or before 15:30 IST on the replay date. Date-only timestamps on that date, midnight-UTC placeholders and unparseable values are excluded. Naive timestamps are read as UTC. The response carries `cutoff_timestamp`.
+- **News relevance.** Headlines that name the company or ticker are `direct` evidence (`events`). Sector and broad-market stories are returned separately in `market_context`. Everything else is dropped. This is a keyword heuristic.
+- **Signal strength is not a probability.** Signal tiers are fixed-threshold rules. Reports describe signal strength and evidence completeness separately; neither is a calibrated probability.
+- **Corporate actions.** Prices are stored unadjusted (`auto_adjust=False`, no `adj_close` column), so splits or bonus issues can appear as false price shocks. Verify large one-day moves against corporate-action calendars.
+- **Data mode.** `data_mode` on market summary, evidence, replay and investigations reports `prices` (`cached`/`offline`), `news` (`live`/`cached`/`demo`/`mixed`/`none`) and `ai` (`live_llm`/`deterministic_fallback`). `data_freshness` reports the age of the newest price row and a stale flag (older than 7 days).
+

@@ -6,34 +6,105 @@ from sklearn.ensemble import IsolationForest
 BASELINE_WINDOW = 20
 
 
+def _pct_change(series: pd.Series) -> pd.Series:
+    """Daily % change that never forward-fills gaps and never yields +/-inf.
+
+    Non-positive or missing prices are treated as missing, so a bad print cannot
+    silently become a 0.0% (or infinite) return.
+    """
+    clean = pd.to_numeric(series, errors="coerce").where(lambda s: s > 0)
+    return (clean / clean.shift(1) - 1) * 100
+
+
 def compute_indicators(df: pd.DataFrame, window: int = BASELINE_WINDOW) -> pd.DataFrame:
     """
+    SINGLE SOURCE OF TRUTH for every per-day metric (loader, replay, similar
+    events, stock metrics, peers). Do not re-implement these formulas elsewhere.
+
     Computes daily returns, sector-relative returns, optional broad-market
     (Nifty 50) returns, anti-leakage rolling Z-score, and robust rolling-median
     volume ratio.
     Requires columns: Close, Volume, sector_close.
     Optional column: market_close.
+
+    Data-quality contract: any metric that cannot be computed honestly is NaN
+    (never 0.0): missing/non-positive prices, fewer than `window` prior
+    sessions, zero standard deviation, missing/zero volume or zero volume baseline.
+
+    Corporate actions: prices are used exactly as stored. The loader downloads
+    with auto_adjust=False and the schema has no adj_close column, so splits and
+    bonus issues can show up as false price shocks. See README "Methodology".
     """
     out = df.copy()
-    out["return_pct"] = out["Close"].pct_change() * 100
-    out["sector_ret_pct"] = out["sector_close"].pct_change() * 100
+    out["return_pct"] = _pct_change(out["Close"])
+    out["sector_ret_pct"] = _pct_change(out["sector_close"])
     out["rel_return_pct"] = out["return_pct"] - out["sector_ret_pct"]
 
     if "market_close" in out.columns:
-        out["market_ret_pct"] = out["market_close"].pct_change() * 100
+        out["market_ret_pct"] = _pct_change(out["market_close"])
     else:
         out["market_ret_pct"] = np.nan
+
+    volume = pd.to_numeric(out["Volume"], errors="coerce").where(lambda s: s > 0)
 
     # Anti-leakage: .shift(1) excludes today's row from the baseline window
     out["mu_20"] = out["return_pct"].shift(1).rolling(window).mean()
     out["sigma_20"] = out["return_pct"].shift(1).rolling(window).std()
     # Robust baseline: rolling median resists distortion from single extreme-volume days
-    out["vol_20"] = out["Volume"].shift(1).rolling(window).median()
+    out["vol_20"] = volume.shift(1).rolling(window).median()
 
     # Safe division: replace 0 with NaN to prevent inf / -inf values
     out["z_score"] = (out["return_pct"] - out["mu_20"]) / out["sigma_20"].replace(0, np.nan)
-    out["vol_ratio"] = out["Volume"] / out["vol_20"].replace(0, np.nan)
+    out["vol_ratio"] = volume / out["vol_20"].replace(0, np.nan)
+    for col in ("z_score", "vol_ratio"):
+        out[col] = out[col].replace([np.inf, -np.inf], np.nan)
     return out
+
+
+def _num(value, ndigits: int = 2) -> Optional[float]:
+    """Round a finite number; return None for NaN/inf/None."""
+    if value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(f, ndigits) if np.isfinite(f) else None
+
+
+def latest_metrics(df: pd.DataFrame, as_of: Optional[str] = None, window: int = BASELINE_WINDOW) -> Dict:
+    """
+    Metrics for the last row of `df` (or for `as_of`, using only rows <= as_of).
+    Pure function over compute_indicators; every value is None when unavailable.
+    `df` must be indexed by ISO date strings, sorted ascending.
+    """
+    empty = {
+        "date": None, "close": None, "return_pct": None, "sector_return_pct": None,
+        "market_return_pct": None, "relative_return_pct": None, "z_score": None,
+        "volume_ratio": None, "calculation_window": window,
+    }
+    if df is None or df.empty:
+        return empty
+    frame = df[~df.index.duplicated(keep="last")].sort_index()
+    if as_of is not None:
+        frame = frame[frame.index <= as_of]
+    if frame.empty:
+        return empty
+    if "sector_close" not in frame.columns:
+        frame = frame.assign(sector_close=np.nan)
+
+    last = compute_indicators(frame, window=window).iloc[-1]
+    return {
+        "date": frame.index[-1],
+        "close": _num(last["Close"]),
+        "return_pct": _num(last["return_pct"]),
+        "sector_return_pct": _num(last["sector_ret_pct"]),
+        "market_return_pct": _num(last["market_ret_pct"]),
+        "relative_return_pct": _num(last["rel_return_pct"]),
+        "z_score": _num(last["z_score"]),
+        "volume_ratio": _num(last["vol_ratio"]),
+        "calculation_window": window,
+    }
 
 
 def apply_isolation_forest(
@@ -133,6 +204,10 @@ def classify_anomaly(
     Applies SignalTrace AI's transparent rule-based Signal Tier classification.
     Keeps existing tier strings ('High Signal', 'Sector Signal', 'Medium Signal')
     for backward compatibility with the frontend.
+
+    The tier measures rule-based SIGNAL STRENGTH (how far past fixed thresholds a
+    move is). It is not a statistically calibrated probability or a confidence
+    interval, and it says nothing about evidence completeness.
     """
     if not all(np.isfinite([z_score, vol_ratio, rel_ret, sector_ret])):
         return None, None

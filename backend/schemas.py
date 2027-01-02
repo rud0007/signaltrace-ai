@@ -127,6 +127,8 @@ class PeersResponse(BaseModel):
     date: str
     sector_name: str
     sector_return_pct: Optional[float] = None
+    market_return_pct: Optional[float] = None
+    event_category: Optional[str] = None  # Company-specific | Sector-wide | Market-wide | Mixed / unconfirmed
     peer_median_return_pct: Optional[float] = None
     verdict: Optional[str] = None  # "company_specific" | "sector_wide" | None
     verdict_basis: str

@@ -73,8 +73,8 @@ def seeded(db_path):
     _seed_prices(conn, "MARUTI.NS", sector_close=None)
     cur = conn.execute(
         """INSERT INTO anomalies (symbol, date, return_pct, z_score, volume_ratio,
-           relative_return, sector_return, market_return, classification, signal_tier)
-           VALUES ('INFY.NS', ?, 7.9, 5.1, 5.0, 7.5, 0.4, 0.05, 'Company-Specific', 'High')""",
+           relative_return, sector_return, market_return, classification, event_category, signal_tier)
+           VALUES ('INFY.NS', ?, 7.9, 5.1, 5.0, 7.5, 0.4, 0.05, 'Company-Specific', 'Company-specific', 'High')""",
         (CUTOFF,),
     )
     anomaly_id = cur.lastrowid
@@ -310,3 +310,84 @@ def test_default_cors_origins_cover_both_dev_ports():
 
 def test_no_openapi_deprecation_warnings(client):
     assert client.get("/openapi.json").status_code == 200
+
+
+# ---------------------------------------------------------------- market context sync
+
+def _payload(**over):
+    base = {
+        "symbol": "INFY.NS", "company_name": "Infosys", "date": CUTOFF,
+        "price_change_pct": 7.9, "price_z_score": 5.1, "volume_ratio": 5.0,
+        "sector_name": "IT", "sector_change_pct": 0.4, "sector_return_pct": 0.4,
+        "market_return_pct": -0.35, "calculation_window": 20,
+        "event_category": "Company-specific", "relative_return_pct": 7.5,
+        "classification": "Company-Specific", "signal_tier": "High", "news_items": [],
+    }
+    base.update(over)
+    return base
+
+
+def test_fallback_report_includes_market_context():
+    report = ai_engine.build_fallback_report(_payload())
+    assert "Nifty 50 broad market changed by -0.35%" in report
+    assert "IT changed by 0.4%" in report
+    assert "20 trading sessions" in report
+    assert "Event category: Company-specific" in report
+    for n in range(1, 8):
+        assert f"{n}. " in report
+
+
+def test_fallback_report_handles_missing_market_context():
+    report = ai_engine.build_fallback_report(
+        _payload(market_return_pct=None, sector_return_pct=None, sector_change_pct=None,
+                 calculation_window=None, event_category=None)
+    )
+    assert "Nifty 50 broad market changed by unavailable" in report
+    assert "IT changed by unavailable" in report
+    assert "calculation window: unavailable" in report
+    assert "Event category: unavailable" in report
+    assert "None" not in report
+
+
+def test_sector_return_falls_back_to_legacy_sector_change_pct():
+    legacy = _payload(sector_return_pct=None, sector_change_pct=1.2)
+    assert "IT changed by 1.2%" in ai_engine.build_fallback_report(legacy)
+
+
+def test_gemini_prompt_carries_market_context(client, seeded, monkeypatch):
+    sent = {}
+
+    class Capture(_FakeClient):
+        def post(self, url, json=None):
+            sent["body"] = json
+            return _ServerError()
+
+    monkeypatch.setattr(ai_engine, "GEMINI_API_KEY", "fake-key")
+    monkeypatch.setattr(ai_engine.httpx, "Client", Capture(None))
+    resp = client.post("/api/investigations", json={"anomaly_id": seeded, "force_regenerate": True})
+    assert resp.status_code == 200
+
+    prompt = sent["body"]["contents"][0]["parts"][0]["text"]
+    assert '"market_return_pct": 0.05' in prompt
+    assert '"sector_return_pct":' in prompt
+    assert '"calculation_window": 20' in prompt
+    assert '"event_category": "Company-specific"' in prompt
+    # Same context reaches the fallback report stored for the anomaly.
+    assert "Nifty 50 broad market changed by 0.05%" in resp.json()["report_markdown"]
+    assert "Event category: Company-specific" in resp.json()["report_markdown"]
+
+
+def test_peers_exposes_event_category_and_keeps_existing_fields(client, seeded, db_path):
+    body = client.get(f"/api/anomalies/{seeded}/peers").json()
+    assert body["event_category"] == "Company-specific"
+    assert body["market_return_pct"] == 0.05
+    for key in ["verdict", "verdict_basis", "sector_return_pct", "peer_median_return_pct", "peers"]:
+        assert key in body
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE anomalies SET event_category = NULL, market_return = NULL WHERE id = ?", (seeded,))
+    conn.commit()
+    conn.close()
+    body = client.get(f"/api/anomalies/{seeded}/peers").json()
+    assert body["event_category"] is None
+    assert body["market_return_pct"] is None

@@ -42,7 +42,8 @@ STRICT RULES:
 2. NEVER claim that a news article CAUSED the price movement. Use phrases like "temporally related evidence", "coincided with", "occurred alongside", or "possible context".
 3. Cite exact source names and timestamps for every news item mentioned. If an item has is_demo=true, mark it as [DEMO].
 4. If news_items is empty, explicitly state: "No relevant financial news was found in the retrieval window."
-5. If sector_change_pct is null, write "unavailable" instead of inventing a number.
+5. If sector_change_pct (alias sector_return_pct), market_return_pct (Nifty 50 broad-market return), calculation_window, or event_category is null, write "unavailable" instead of inventing a value.
+5a. In sections 2 and 3, state the Nifty 50 market return, the sector return, the baseline calculation_window (trading sessions), and the event_category (one of: Company-specific, Sector-wide, Market-wide, Mixed / unconfirmed) exactly as provided.
 6. Output exactly these 7 numbered sections:
   1. What Happened
   2. Unusual Signals Detected
@@ -71,6 +72,10 @@ def _sanitize_payload(payload: Dict) -> Dict:
             }
         )
 
+    sector_ret = payload.get("sector_return_pct")
+    if sector_ret is None:
+        sector_ret = payload.get("sector_change_pct")
+
     return {
         "symbol": payload.get("symbol"),
         "company_name": payload.get("company_name"),
@@ -79,7 +84,11 @@ def _sanitize_payload(payload: Dict) -> Dict:
         "price_z_score": payload.get("price_z_score"),
         "volume_ratio": payload.get("volume_ratio"),
         "sector_name": payload.get("sector_name"),
-        "sector_change_pct": payload.get("sector_change_pct"),
+        "sector_change_pct": sector_ret,
+        "sector_return_pct": sector_ret,
+        "market_return_pct": payload.get("market_return_pct"),
+        "calculation_window": payload.get("calculation_window"),
+        "event_category": payload.get("event_category"),
         "relative_return_pct": payload.get("relative_return_pct"),
         "classification": payload.get("classification"),
         "signal_tier": payload.get("signal_tier"),
@@ -104,14 +113,22 @@ def _validate_report(text: str) -> bool:
     return True
 
 
+def _pct(value) -> str:
+    return f"{value}%" if value is not None else "unavailable"
+
+
+def _fmt_window(window) -> str:
+    return f"{window} trading sessions" if window is not None else "unavailable"
+
+
 def build_fallback_report(payload: Dict) -> str:
     clean = _sanitize_payload(payload)
     news_items = clean["news_items"]
-    sector_str = (
-        f"{clean['sector_change_pct']}%"
-        if clean["sector_change_pct"] is not None
-        else "unavailable"
-    )
+    sector_str = _pct(clean["sector_return_pct"])
+    market_str = _pct(clean["market_return_pct"])
+    window = clean["calculation_window"]
+    baseline = f"{window}-session" if window is not None else "rolling"
+    category = clean["event_category"] or "unavailable"
 
     if news_items:
         news_lines = "\n".join(
@@ -134,9 +151,12 @@ def build_fallback_report(payload: Dict) -> str:
         f"1. What Happened: {clean['company_name']} ({clean['symbol']}) moved by "
         f"{clean['price_change_pct']}% on {clean['date']}.\n"
         f"2. Unusual Signals Detected: Price Z-score reached {clean['price_z_score']} "
-        f"alongside a trading volume ratio of {clean['volume_ratio']}x the 20-day average.\n"
-        f"3. Sector Comparison: {clean['sector_name']} changed by {sector_str}. "
-        f"Relative return was {clean['relative_return_pct']}%, classifying this as {clean['classification']}.\n"
+        f"alongside a trading volume ratio of {clean['volume_ratio']}x its {baseline} median baseline "
+        f"(calculation window: {_fmt_window(window)}).\n"
+        f"3. Sector Comparison: {clean['sector_name']} changed by {sector_str}; "
+        f"the Nifty 50 broad market changed by {market_str}. "
+        f"Relative return vs sector was {clean['relative_return_pct']}%, classifying this as {clean['classification']}. "
+        f"Event category: {category}.\n"
         f"4. Relevant News Identified:\n{news_lines}\n"
         f"5. Supporting Evidence: {evidence_note}\n"
         f"6. System Confidence & Signal Strength: {clean['signal_tier']} "

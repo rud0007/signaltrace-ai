@@ -1,534 +1,190 @@
 /**
- * ============================================================================
- * SignalTrace AI — AnomalyHeatmap
- * ============================================================================
- * Displays sector-level anomaly intensity cells backed by /api/market/heatmap.
- * Per-stock distribution beneath each cell is computed client-side from the
- * `anomalies` prop (already fetched by App) and scoped by the active Timeframe.
- *
- * Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8
+ * Sector-grouped treemap heatmap.
+ *  - Tiles are the tracked stocks, grouped by sector (symbol -> sector_name comes
+ *    from /api/stocks, so tiles always populate).
+ *  - Tile colour: latest session % return, -3% red to +3% green, gray when null.
+ *  - Tile size: 1 + the stock's anomaly count (market cap is not available).
+ *  - Sector header stats come from /api/market/heatmap and are all-time, not
+ *    tied to a timeframe.
  */
 
-import React, { useCallback, useEffect, useState } from "react";
-import { api } from "../api";
-import type { AnomalyDetail, HeatmapResponse, HeatmapSector } from "../types";
-import { filterAnomaliesByTimeframe, fmtPct, type Timeframe } from "../utils";
+import { Maximize2, Minimize2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import type { AnomalyDetail, HeatmapResponse, StockSummary } from "../types";
+import { fmtNum, fmtPct, returnTileColor, shortTicker } from "../utils";
 import { InlineError } from "./InlineError";
 import { SkeletonBlock } from "./SkeletonBlock";
 
-/* -------------------------------------------------------------------------- */
-/* Types                                                                       */
-/* -------------------------------------------------------------------------- */
-
-interface AnomalyHeatmapProps {
+interface Props {
+  stocks: StockSummary[];
   anomalies: AnomalyDetail[];
-  onSectorClick: (sectorName: string) => void;
-  onStockClick: (anomaly: AnomalyDetail) => void;
+  heatmap: HeatmapResponse | undefined;
+  loading: boolean;
+  error?: string;
+  onRetry: () => void;
+  onSelectStock: (symbol: string) => void;
+  onInspectAnomaly: (a: AnomalyDetail) => void;
+  defaultExpanded?: boolean;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Helpers                                                                     */
-/* -------------------------------------------------------------------------- */
+export function AnomalyHeatmap({
+  stocks,
+  anomalies,
+  heatmap,
+  loading,
+  error,
+  onRetry,
+  onSelectStock,
+  onInspectAnomaly,
+  defaultExpanded = false,
+}: Props) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
 
-/** CSS classes for sector cell shading based on anomaly_count intensity. */
-function cellShadeClasses(count: number): string {
-  if (count === 0) return "bg-slate-500/10 border-slate-500/20";
-  if (count <= 2) return "bg-[#F59E0B]/10 border-[#F59E0B]/20";
-  return "bg-[#FB7185]/10 border-[#FB7185]/20";
-}
+  const groups = useMemo(() => {
+    const countBySymbol = new Map<string, number>();
+    const latestBySymbol = new Map<string, AnomalyDetail>();
+    for (const a of anomalies) {
+      countBySymbol.set(a.symbol, (countBySymbol.get(a.symbol) ?? 0) + 1);
+      const cur = latestBySymbol.get(a.symbol);
+      if (!cur || a.date > cur.date) latestBySymbol.set(a.symbol, a);
+    }
+    const bySector = new Map<string, StockSummary[]>();
+    for (const s of stocks) {
+      bySector.set(s.sector_name, [...(bySector.get(s.sector_name) ?? []), s]);
+    }
+    return Array.from(bySector.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([sector, members]) => {
+        const tiles = members.map((s) => ({
+          stock: s,
+          weight: 1 + (countBySymbol.get(s.symbol) ?? 0),
+          anomalyCount: countBySymbol.get(s.symbol) ?? 0,
+          latest: latestBySymbol.get(s.symbol) ?? null,
+        }));
+        return {
+          sector,
+          tiles,
+          weight: tiles.reduce((sum, t) => sum + t.weight, 0),
+          stats: heatmap?.sectors.find((h) => h.sector_name === sector),
+        };
+      });
+  }, [stocks, anomalies, heatmap]);
 
-/** Strip ".NS" suffix from a symbol for compact display. */
-function stripNs(symbol: string): string {
-  return symbol.endsWith(".NS") ? symbol.slice(0, -3) : symbol;
-}
+  if (loading && !heatmap) {
+    return <SkeletonBlock height="h-64" width="w-full" className="rounded-xl" />;
+  }
 
-/* -------------------------------------------------------------------------- */
-/* Hover Tooltip                                                               */
-/* -------------------------------------------------------------------------- */
+  const tileHeight = expanded ? 132 : 72;
 
-interface SectorTooltipProps {
-  sector: HeatmapSector;
-}
-
-const SectorTooltip: React.FC<SectorTooltipProps> = ({ sector }) => (
-  <div
-    className="absolute z-50 left-0 top-full mt-1 min-w-[200px] rounded-lg border p-3 text-xs shadow-xl"
-    style={{
-      backgroundColor: "var(--bg-elevated)",
-      borderColor: "var(--border-hairline)",
-      color: "var(--text-primary)",
-    }}
-    // Prevent the tooltip itself from triggering the cell's mouse-leave
-    onMouseEnter={(e) => e.stopPropagation()}
-  >
-    <p className="font-semibold mb-2 text-[#14B8A6] truncate">{sector.sector_name}</p>
-    <div className="space-y-1">
-      <div className="flex justify-between gap-4">
-        <span className="text-[color:var(--text-muted)]">Anomalies</span>
-        <span className="font-mono tabular-nums">{sector.anomaly_count}</span>
-      </div>
-      <div className="flex justify-between gap-4">
-        <span className="text-[color:var(--text-muted)]">Avg return</span>
-        <span
-          className={`font-mono tabular-nums ${
-            sector.avg_return_pct == null
-              ? ""
-              : sector.avg_return_pct >= 0
-              ? "text-[#10B981]"
-              : "text-[#FB7185]"
-          }`}
+  return (
+    <section
+      style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-hairline)" }}
+      className="rounded-xl border p-4"
+    >
+      <header className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold">Sector heatmap</h2>
+          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+            Tile colour: latest session return. Tile size: 1 + anomaly count. Sector stats: all-time
+            (no timeframe on /api/market/heatmap).
+          </p>
+        </div>
+        <button
+          onClick={() => setExpanded((v) => !v)}
+          className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs hover:bg-[color:var(--bg-hover)]"
+          style={{ borderColor: "var(--border-hairline)", color: "var(--text-secondary)" }}
         >
-          {fmtPct(sector.avg_return_pct)}
-        </span>
-      </div>
-      <div className="flex justify-between gap-4">
-        <span className="text-[color:var(--text-muted)]">Avg rel. gap</span>
-        <span
-          className={`font-mono tabular-nums ${
-            sector.avg_relative_gap_pct == null
-              ? ""
-              : sector.avg_relative_gap_pct >= 0
-              ? "text-[#10B981]"
-              : "text-[#FB7185]"
-          }`}
-        >
-          {fmtPct(sector.avg_relative_gap_pct)}
-        </span>
-      </div>
-      {Object.keys(sector.anomalies_by_tier).length > 0 && (
-        <>
-          <hr className="border-[color:var(--border-hairline)] my-1" />
-          <p className="text-[color:var(--text-muted)] mb-1">By tier</p>
-          {Object.entries(sector.anomalies_by_tier).map(([tier, count]) => (
-            <div key={tier} className="flex justify-between gap-4">
-              <span className="text-[color:var(--text-muted)]">{tier}</span>
-              <span className="font-mono tabular-nums">{count}</span>
+          {expanded ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+          {expanded ? "Collapse" : "Expand"}
+        </button>
+      </header>
+
+      {error && (
+        <div className="mb-3">
+          <InlineError message={`Sector stats unavailable: ${error}`} onRetry={onRetry} />
+        </div>
+      )}
+
+      {groups.length === 0 ? (
+        <p className="py-8 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+          No tracked stocks loaded.
+        </p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {groups.map((g) => (
+            <div
+              key={g.sector}
+              style={{ flexGrow: g.weight, flexBasis: `${Math.max(g.tiles.length * 110, 220)}px` }}
+              className="min-w-[200px]"
+            >
+              <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 text-[11px]">
+                <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {g.sector}
+                </span>
+                <span className="font-mono tabular-nums" style={{ color: "var(--text-muted)" }}>
+                  {g.stats
+                    ? `${g.stats.anomaly_count} anomalies · ret ${fmtPct(g.stats.avg_return_pct)} · gap ${fmtPct(g.stats.avg_relative_gap_pct)}`
+                    : "stats unavailable"}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {g.tiles.map((t) => (
+                  <button
+                    key={t.stock.symbol}
+                    onClick={() => (t.latest ? onInspectAnomaly(t.latest) : onSelectStock(t.stock.symbol))}
+                    style={{
+                      flexGrow: t.weight,
+                      flexBasis: "96px",
+                      minHeight: tileHeight,
+                      backgroundColor: returnTileColor(t.stock.latest_return_pct),
+                    }}
+                    className="relative flex flex-col justify-between rounded-md border border-transparent p-2 text-left transition hover:border-[color:var(--border-strong)]"
+                    title={`${t.stock.company_name}: ${
+                      t.stock.latest_return_pct == null ? "return unavailable" : fmtPct(t.stock.latest_return_pct)
+                    }${t.anomalyCount ? `, ${t.anomalyCount} anomalies` : ""}`}
+                  >
+                    <span className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+                      {shortTicker(t.stock.symbol)}
+                    </span>
+                    <span className="font-mono text-sm font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>
+                      {fmtPct(t.stock.latest_return_pct)}
+                    </span>
+                    {expanded && (
+                      <span className="mt-1 space-y-0.5 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                        <span className="block truncate">{t.stock.company_name}</span>
+                        <span className="block font-mono">
+                          Z {fmtNum(t.stock.latest_z_score)} · Vol {fmtNum(t.stock.latest_volume_ratio, "x")}
+                        </span>
+                        <span className="block">
+                          {t.anomalyCount} anomal{t.anomalyCount === 1 ? "y" : "ies"}
+                        </span>
+                      </span>
+                    )}
+                    {t.anomalyCount > 0 && (
+                      <span className="absolute right-1.5 top-1.5 rounded bg-black/30 px-1 font-mono text-[9px]" style={{ color: "var(--text-primary)" }}>
+                        ×{t.anomalyCount}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
             </div>
           ))}
-        </>
+        </div>
       )}
-    </div>
-  </div>
-);
 
-/* -------------------------------------------------------------------------- */
-/* Per-sector stock distribution row                                           */
-/* -------------------------------------------------------------------------- */
-
-interface StockDistributionProps {
-  sectorName: string;
-  filteredAnomalies: AnomalyDetail[];
-  onStockClick: (anomaly: AnomalyDetail) => void;
-}
-
-const StockDistribution: React.FC<StockDistributionProps> = ({
-  sectorName,
-  filteredAnomalies,
-  onStockClick,
-}) => {
-  // Group anomalies belonging to this sector by symbol
-  const sectorAnomalies = filteredAnomalies.filter(
-    (a) => {
-      // AnomalyDetail doesn't carry sector_name directly; we match via
-      // symbol-level heuristics. Since the anomalies prop comes from
-      // App (GET /api/anomalies) which doesn't return sector_name on
-      // each record, we rely on the anomalies already having it when
-      // passed in, or we fall back to displaying all symbols grouped
-      // by the heatmap's sector. The heatmap cells use sector_name
-      // from /api/market/heatmap; the anomalies list uses "sector_name"
-      // that may not be present in AnomalyDetail. We check for it via
-      // type casting to avoid strict TS errors.
-      const record = a as AnomalyDetail & { sector_name?: string };
-      return record.sector_name === sectorName;
-    }
-  );
-
-  if (sectorAnomalies.length === 0) {
-    return (
-      <p className="text-[color:var(--text-muted)] text-[10px] mt-2">—</p>
-    );
-  }
-
-  // Group by symbol: count of anomalies + most recent signal_tier
-  const bySymbol = new Map<
-    string,
-    { count: number; latestDate: string; latestTier: string; latestAnomaly: AnomalyDetail }
-  >();
-
-  for (const a of sectorAnomalies) {
-    const existing = bySymbol.get(a.symbol);
-    if (!existing || a.date > existing.latestDate) {
-      bySymbol.set(a.symbol, {
-        count: (existing?.count ?? 0) + (existing ? 0 : 0), // will fix below
-        latestDate: a.date,
-        latestTier: a.signal_tier,
-        latestAnomaly: a,
-      });
-    }
-  }
-
-  // Recalculate counts properly
-  const counts = new Map<string, number>();
-  for (const a of sectorAnomalies) {
-    counts.set(a.symbol, (counts.get(a.symbol) ?? 0) + 1);
-  }
-
-  // Build final list
-  const entries = Array.from(bySymbol.entries()).map(([symbol, v]) => ({
-    symbol,
-    count: counts.get(symbol) ?? 1,
-    tier: v.latestTier,
-    anomaly: v.latestAnomaly,
-  }));
-
-  return (
-    <div className="mt-2 flex flex-wrap gap-1">
-      {entries.map(({ symbol, count, tier, anomaly }) => (
-        <button
-          key={symbol}
-          onClick={(e) => {
-            e.stopPropagation();
-            onStockClick(anomaly);
-          }}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono hover:opacity-80 transition-opacity"
-          style={{
-            backgroundColor: "var(--bg-inset)",
-            border: "1px solid var(--border-hairline)",
-            color: "var(--text-primary)",
-          }}
-          title={`${symbol} — ${count} anomaly(s), latest tier: ${tier}`}
-        >
-          <span>{stripNs(symbol)}</span>
-          <span className="text-[color:var(--text-muted)]">×{count}</span>
-          <span
-            className={`${
-              tier === "High"
-                ? "text-[#FB7185]"
-                : tier === "Medium"
-                ? "text-[#F59E0B]"
-                : "text-[#14B8A6]"
-            }`}
-          >
-            {tier.charAt(0)}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/* Sector Cell                                                                 */
-/* -------------------------------------------------------------------------- */
-
-interface SectorCellProps {
-  sector: HeatmapSector;
-  filteredAnomalies: AnomalyDetail[];
-  isHovered: boolean;
-  onMouseEnter: () => void;
-  onMouseLeave: () => void;
-  onClick: () => void;
-  onStockClick: (anomaly: AnomalyDetail) => void;
-}
-
-const SectorCell: React.FC<SectorCellProps> = ({
-  sector,
-  filteredAnomalies,
-  isHovered,
-  onMouseEnter,
-  onMouseLeave,
-  onClick,
-  onStockClick,
-}) => (
-  <div
-    className={`relative rounded-xl border p-4 cursor-pointer transition-opacity hover:opacity-90 ${cellShadeClasses(
-      sector.anomaly_count
-    )}`}
-    onMouseEnter={onMouseEnter}
-    onMouseLeave={onMouseLeave}
-    onClick={onClick}
-    role="button"
-    tabIndex={0}
-    onKeyDown={(e) => {
-      if (e.key === "Enter" || e.key === " ") onClick();
-    }}
-    aria-label={`Sector: ${sector.sector_name}, ${sector.anomaly_count} anomalies`}
-  >
-    {/* Sector name */}
-    <p
-      className="text-xs font-semibold truncate mb-1"
-      style={{ color: "var(--text-primary)" }}
-      title={sector.sector_name}
-    >
-      {sector.sector_name}
-    </p>
-
-    {/* Anomaly count */}
-    <p className="text-lg font-bold font-mono tabular-nums leading-none mb-2">
-      <span
-        className={
-          sector.anomaly_count === 0
-            ? "text-[color:var(--text-muted)]"
-            : sector.anomaly_count <= 2
-            ? "text-[#F59E0B]"
-            : "text-[#FB7185]"
-        }
-      >
-        {sector.anomaly_count}
-      </span>
-      <span className="text-[10px] font-normal text-[color:var(--text-muted)] ml-1">
-        anomal{sector.anomaly_count === 1 ? "y" : "ies"}
-      </span>
-    </p>
-
-    {/* Avg return / avg relative gap */}
-    <div className="flex gap-3 text-[10px] font-mono tabular-nums">
-      <div>
-        <span className="text-[color:var(--text-muted)]">Ret </span>
+      <footer className="mt-3 flex flex-wrap items-center gap-3 text-[10px]" style={{ color: "var(--text-muted)" }}>
+        <span>-3%</span>
         <span
-          className={
-            sector.avg_return_pct == null
-              ? "text-[color:var(--text-muted)]"
-              : sector.avg_return_pct >= 0
-              ? "text-[#10B981]"
-              : "text-[#FB7185]"
-          }
-        >
-          {fmtPct(sector.avg_return_pct)}
+          className="h-2 w-28 rounded"
+          style={{ background: "linear-gradient(90deg, rgba(229,99,92,.8), rgba(255,255,255,.08), rgba(52,182,127,.8))" }}
+        />
+        <span>+3%</span>
+        <span className="ml-2 inline-flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "var(--tile-null)" }} />
+          no return data
         </span>
-      </div>
-      <div>
-        <span className="text-[color:var(--text-muted)]">Gap </span>
-        <span
-          className={
-            sector.avg_relative_gap_pct == null
-              ? "text-[color:var(--text-muted)]"
-              : sector.avg_relative_gap_pct >= 0
-              ? "text-[#10B981]"
-              : "text-[#FB7185]"
-          }
-        >
-          {fmtPct(sector.avg_relative_gap_pct)}
-        </span>
-      </div>
-    </div>
-
-    {/* Stock distribution beneath the cell */}
-    <StockDistribution
-      sectorName={sector.sector_name}
-      filteredAnomalies={filteredAnomalies}
-      onStockClick={onStockClick}
-    />
-
-    {/* Hover tooltip */}
-    {isHovered && <SectorTooltip sector={sector} />}
-  </div>
-);
-
-/* -------------------------------------------------------------------------- */
-/* Timeframe control bar                                                       */
-/* -------------------------------------------------------------------------- */
-
-const TIMEFRAME_OPTIONS: { label: string; value: Timeframe }[] = [
-  { label: "Latest Session", value: "latest" },
-  { label: "5-Day", value: "5d" },
-  { label: "20-Day", value: "20d" },
-  { label: "Custom", value: "custom" },
-];
-
-interface TimeframeBarProps {
-  timeframe: Timeframe;
-  customStart: string;
-  customEnd: string;
-  onTimeframeChange: (t: Timeframe) => void;
-  onCustomStartChange: (v: string) => void;
-  onCustomEndChange: (v: string) => void;
+      </footer>
+    </section>
+  );
 }
-
-const TimeframeBar: React.FC<TimeframeBarProps> = ({
-  timeframe,
-  customStart,
-  customEnd,
-  onTimeframeChange,
-  onCustomStartChange,
-  onCustomEndChange,
-}) => (
-  <div className="flex flex-wrap items-center gap-2 mb-4">
-    {TIMEFRAME_OPTIONS.map((opt) => (
-      <button
-        key={opt.value}
-        onClick={() => onTimeframeChange(opt.value)}
-        className="px-3 py-1 rounded text-xs font-medium transition-colors"
-        style={
-          timeframe === opt.value
-            ? { backgroundColor: "#14B8A6", color: "#090C12" }
-            : {
-                backgroundColor: "var(--bg-inset)",
-                color: "var(--text-muted)",
-                border: "1px solid var(--border-hairline)",
-              }
-        }
-      >
-        {opt.label}
-      </button>
-    ))}
-
-    {timeframe === "custom" && (
-      <div className="flex items-center gap-2 ml-1">
-        <input
-          type="date"
-          value={customStart}
-          onChange={(e) => onCustomStartChange(e.target.value)}
-          className="rounded px-2 py-1 text-xs"
-          style={{
-            backgroundColor: "var(--bg-inset)",
-            border: "1px solid var(--border-hairline)",
-            color: "var(--text-primary)",
-          }}
-          aria-label="Custom start date"
-        />
-        <span className="text-[color:var(--text-muted)] text-xs">to</span>
-        <input
-          type="date"
-          value={customEnd}
-          onChange={(e) => onCustomEndChange(e.target.value)}
-          className="rounded px-2 py-1 text-xs"
-          style={{
-            backgroundColor: "var(--bg-inset)",
-            border: "1px solid var(--border-hairline)",
-            color: "var(--text-primary)",
-          }}
-          aria-label="Custom end date"
-        />
-      </div>
-    )}
-  </div>
-);
-
-/* -------------------------------------------------------------------------- */
-/* Loading skeleton                                                            */
-/* -------------------------------------------------------------------------- */
-
-const HeatmapSkeleton: React.FC = () => (
-  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-    {Array.from({ length: 8 }).map((_, i) => (
-      <SkeletonBlock key={i} height="h-28" width="w-full" className="rounded-xl" />
-    ))}
-  </div>
-);
-
-/* -------------------------------------------------------------------------- */
-/* Main component                                                              */
-/* -------------------------------------------------------------------------- */
-
-export const AnomalyHeatmap: React.FC<AnomalyHeatmapProps> = ({
-  anomalies,
-  onSectorClick,
-  onStockClick,
-}) => {
-  const [heatmap, setHeatmap] = useState<HeatmapResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [timeframe, setTimeframe] = useState<Timeframe>("latest");
-  const [customStart, setCustomStart] = useState("");
-  const [customEnd, setCustomEnd] = useState("");
-  const [hoveredSector, setHoveredSector] = useState<string | null>(null);
-
-  const fetchHeatmap = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.getHeatmap();
-      setHeatmap(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load heatmap");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchHeatmap();
-  }, [fetchHeatmap]);
-
-  // Client-side filtered anomalies for the per-stock distribution rows
-  const filteredAnomalies = filterAnomaliesByTimeframe(
-    anomalies,
-    timeframe,
-    customStart || undefined,
-    customEnd || undefined
-  );
-
-  /* ---- Render states ---- */
-
-  if (loading) {
-    return (
-      <div className="space-y-4">
-        <div className="flex gap-2 mb-4">
-          {TIMEFRAME_OPTIONS.map((opt) => (
-            <SkeletonBlock key={opt.value} height="h-7" width="w-24" className="rounded" />
-          ))}
-        </div>
-        <HeatmapSkeleton />
-      </div>
-    );
-  }
-
-  if (error) {
-    return <InlineError message={error} onRetry={fetchHeatmap} />;
-  }
-
-  if (!heatmap) return null;
-
-  /* ---- Empty state (Req 3.8) ---- */
-  if (heatmap.total_anomalies === 0) {
-    return (
-      <div className="space-y-4">
-        <TimeframeBar
-          timeframe={timeframe}
-          customStart={customStart}
-          customEnd={customEnd}
-          onTimeframeChange={setTimeframe}
-          onCustomStartChange={setCustomStart}
-          onCustomEndChange={setCustomEnd}
-        />
-        <div className="flex items-center justify-center rounded-xl border p-10 text-sm text-[color:var(--text-muted)]"
-          style={{ borderColor: "var(--border-hairline)", backgroundColor: "var(--bg-surface)" }}
-        >
-          No anomalies detected. Try expanding the date window in the stock filters.
-        </div>
-      </div>
-    );
-  }
-
-  /* ---- Main heatmap grid ---- */
-  return (
-    <div className="space-y-2">
-      <TimeframeBar
-        timeframe={timeframe}
-        customStart={customStart}
-        customEnd={customEnd}
-        onTimeframeChange={setTimeframe}
-        onCustomStartChange={setCustomStart}
-        onCustomEndChange={setCustomEnd}
-      />
-
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-        {heatmap.sectors.map((sector) => (
-          <SectorCell
-            key={sector.sector_index_symbol}
-            sector={sector}
-            filteredAnomalies={filteredAnomalies}
-            isHovered={hoveredSector === sector.sector_name}
-            onMouseEnter={() => setHoveredSector(sector.sector_name)}
-            onMouseLeave={() => setHoveredSector(null)}
-            onClick={() => onSectorClick(sector.sector_name)}
-            onStockClick={onStockClick}
-          />
-        ))}
-      </div>
-    </div>
-  );
-};
-
-export default AnomalyHeatmap;

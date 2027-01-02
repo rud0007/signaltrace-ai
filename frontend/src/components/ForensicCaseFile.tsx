@@ -10,7 +10,7 @@
  *               5.12, 10.4
  */
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   ArrowRight,
   Calculator,
@@ -21,14 +21,18 @@ import {
 import { api } from "../api";
 import type {
   AnomalyDetail,
+  DataFreshness,
   EvidenceResponse,
   InvestigationResponse,
   SimilarEventsResponse,
 } from "../types";
-import { fmtNum, fmtPct } from "../utils";
+import { useAsync } from "../hooks";
+import { fmtDate, fmtNum, fmtPct, tierClass } from "../utils";
+import { DistributionChart } from "./DistributionChart";
 import { EvidenceTimeline } from "./EvidenceTimeline";
 import { ExportButton } from "./ExportButton";
 import { InlineError } from "./InlineError";
+import { ProvenanceBadge } from "./MarketPulseStrip";
 import { PeerBreakdown } from "./PeerBreakdown";
 import { SkeletonBlock } from "./SkeletonBlock";
 
@@ -40,6 +44,10 @@ export interface ForensicCaseFileProps {
   anomaly: AnomalyDetail;
   allAnomalies: AnomalyDetail[];
   onSwitchAnomaly: (a: AnomalyDetail) => void;
+  /** Freshness of the price data (from /api/market/summary), null if unavailable. */
+  freshness: DataFreshness | null;
+  /** Switches to the Timeline tab for this anomaly. */
+  onOpenTimeline: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -56,18 +64,13 @@ const insetStyle: React.CSSProperties = {
   borderColor: "var(--border-hairline)",
 };
 
-function formatShortDate(isoDate?: string | null): string {
-  if (!isoDate) return "";
-  const parsed = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(parsed.getTime())) return isoDate;
-  return parsed.toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
+const formatShortDate = (d?: string | null) => (d ? fmtDate(d) : "");
 
-/** Parse markdown sections from the investigation report. */
+/**
+ * Parse the numbered report into sections. Lines that are not a numbered
+ * heading (bullets, the "Market/sector context (not company-specific):"
+ * sub-heading, wrapped text) stay attached to the section above, one per line.
+ */
 function parseReportSections(markdown: string): { label: string; content: string }[] {
   const lines = markdown
     .split("\n")
@@ -80,22 +83,44 @@ function parseReportSections(markdown: string): { label: string; content: string
     if (line.startsWith("SIGNALTRACE AI INVESTIGATION REPORT")) continue;
     if (line.toLowerCase().startsWith("disclaimer:")) continue;
 
-    if (line.startsWith("-") && sections.length > 0) {
-      const prev = sections[sections.length - 1];
-      prev.content = prev.content ? `${prev.content}\n${line}` : line;
-      continue;
-    }
-
     const match = line.match(/^(?:\d+\.\s*)\*{0,2}([^:*]+)\*{0,2}:\s*(.*)$/);
     if (match) {
       sections.push({
         label: match[1].trim(),
         content: match[2].replace(/\*{2}/g, "").trim(),
       });
+      continue;
+    }
+
+    if (sections.length > 0) {
+      const prev = sections[sections.length - 1];
+      const clean = line.replace(/\*{2}/g, "");
+      prev.content = prev.content ? `${prev.content}\n${clean}` : clean;
     }
   }
 
   return sections;
+}
+
+/** Renders section text line by line; the market-context sub-heading is styled apart from company news bullets. */
+function ReportContent({ text }: { text: string }) {
+  return (
+    <div className="whitespace-pre-line text-sm leading-relaxed">
+      {text.split("\n").map((line, i) =>
+        /^market\/sector context/i.test(line) ? (
+          <div
+            key={i}
+            className="mt-3 text-[11px] font-semibold uppercase tracking-wide"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {line}
+          </div>
+        ) : (
+          <div key={i}>{line}</div>
+        )
+      )}
+    </div>
+  );
 }
 
 /** Color class for a signed numeric value (return, pct). */
@@ -143,29 +168,10 @@ function CategoryPill({ label }: { label: string }) {
   );
 }
 
-/** Tier pill for signal_tier. */
+/** Tier pill for signal_tier ("High Signal" | "Medium Signal" | "Sector Signal"). */
 function TierPill({ tier }: { tier: string }) {
-  const lower = tier.toLowerCase();
-
-  if (lower.includes("high")) {
-    return (
-      <span className="inline-flex items-center rounded px-2.5 py-0.5 text-xs font-medium bg-[#FB7185]/10 text-[#FB7185] border border-[#FB7185]/30">
-        {tier}
-      </span>
-    );
-  }
-  if (lower.includes("medium")) {
-    return (
-      <span className="inline-flex items-center rounded px-2.5 py-0.5 text-xs font-medium bg-[#F59E0B]/10 text-[#F59E0B] border border-[#F59E0B]/30">
-        {tier}
-      </span>
-    );
-  }
   return (
-    <span
-      style={{ borderColor: "var(--border-hairline)", color: "var(--text-secondary)" }}
-      className="inline-flex items-center rounded border px-2.5 py-0.5 text-xs font-medium"
-    >
+    <span className={`inline-flex items-center rounded border px-2.5 py-0.5 text-xs font-medium ${tierClass(tier)}`}>
       {tier}
     </span>
   );
@@ -179,57 +185,60 @@ export function ForensicCaseFile({
   anomaly,
   allAnomalies,
   onSwitchAnomaly,
+  freshness,
+  onOpenTimeline,
 }: ForensicCaseFileProps) {
-  // ── Internal state ─────────────────────────────────────────────────────────
-  const [evidence, setEvidence] = useState<EvidenceResponse | null>(null);
-  const [investigation, setInvestigation] = useState<InvestigationResponse | null>(null);
-  const [similar, setSimilar] = useState<SimilarEventsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // ── Data fetch (one retryable bundle; each part reports its own error) ────
+  const bundle = useAsync(async () => {
+    let evidence: EvidenceResponse | null = null;
+    let evidenceError: string | null = null;
+    // Evidence first so the report is built from the same stored snapshot.
+    try {
+      evidence = await api.getAnomalyEvidence(anomaly.id);
+    } catch (err) {
+      evidenceError = err instanceof Error ? err.message : "Failed to load evidence";
+    }
+    const [invRes, simRes] = await Promise.allSettled([
+      api.createInvestigation(anomaly.id, false),
+      api.getSimilarAnomalies(anomaly.id),
+    ]);
+    return {
+      evidence,
+      evidenceError,
+      investigation: invRes.status === "fulfilled" ? invRes.value : null,
+      reportError:
+        invRes.status === "rejected"
+          ? invRes.reason instanceof Error
+            ? invRes.reason.message
+            : "Failed to load report"
+          : null,
+      similar: simRes.status === "fulfilled" ? simRes.value : null,
+    };
+  }, `case-${anomaly.id}`);
+
+  const [regenerated, setRegenerated] = useState<{ id: number; report: InvestigationResponse } | null>(null);
+  const [regenError, setRegenError] = useState<{ id: number; message: string } | null>(null);
   const [showCalc, setShowCalc] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
 
-  // ── Data fetch ─────────────────────────────────────────────────────────────
-  const refetch = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-
-    try {
-      // Step 1 — evidence (required)
-      const evRes = await api.getAnomalyEvidence(anomaly.id);
-      setEvidence(evRes);
-
-      // Step 2 — investigation + similar in parallel; similar is tolerated
-      const [invRes, simRes] = await Promise.all([
-        api.createInvestigation(anomaly.id, false),
-        api.getSimilarAnomalies(anomaly.id).catch(() => null),
-      ]);
-      setInvestigation(invRes);
-      setSimilar(simRes);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load investigation data");
-    } finally {
-      setLoading(false);
-    }
-  }, [anomaly.id]);
-
-  useEffect(() => {
-    // Reset state when the anomaly changes before refetching
-    setEvidence(null);
-    setInvestigation(null);
-    setSimilar(null);
-    setShowCalc(false);
-    refetch();
-  }, [anomaly.id, refetch]);
+  const loading = bundle.loading;
+  const refetch = bundle.retry;
+  const evidence: EvidenceResponse | null = bundle.data?.evidence ?? null;
+  const evidenceError = bundle.data?.evidenceError ?? bundle.error ?? null;
+  const reportError = bundle.data?.reportError ?? null;
+  const similar: SimilarEventsResponse | null = bundle.data?.similar ?? null;
+  const investigation: InvestigationResponse | null =
+    regenerated?.id === anomaly.id ? regenerated.report : (bundle.data?.investigation ?? null);
+  const regenMessage = regenError?.id === anomaly.id ? regenError.message : null;
 
   // ── Regenerate handler ─────────────────────────────────────────────────────
   async function handleRegenerate() {
     setRegenerating(true);
+    setRegenError(null);
     try {
-      const invRes = await api.createInvestigation(anomaly.id, true);
-      setInvestigation(invRes);
-    } catch {
-      // Non-fatal — keep the existing report if present
+      setRegenerated({ id: anomaly.id, report: await api.createInvestigation(anomaly.id, true) });
+    } catch (err) {
+      setRegenError({ id: anomaly.id, message: err instanceof Error ? err.message : "Regenerate failed" });
     } finally {
       setRegenerating(false);
     }
@@ -238,6 +247,8 @@ export function ForensicCaseFile({
   // ── Derived values ─────────────────────────────────────────────────────────
   const directNewsCount =
     evidence?.events.filter((e) => e.event_type === "news").length ?? null;
+  const contextCount = evidence?.market_context.length ?? null;
+  const dataMode = investigation?.data_mode ?? evidence?.data_mode ?? null;
 
   const reportSections =
     investigation?.report_markdown ? parseReportSections(investigation.report_markdown) : [];
@@ -309,14 +320,17 @@ export function ForensicCaseFile({
             Regenerate
           </button>
 
-          {/* Timeline affordance — visual only; App.tsx wires tab switching */}
-          <span
-            className="inline-flex items-center gap-1 text-xs font-medium text-blue-500 cursor-pointer hover:underline"
+          {/* Switches to the Timeline tab for this anomaly */}
+          <button
+            onClick={onOpenTimeline}
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#20b8cd] hover:underline"
           >
             See evidence timeline <ArrowRight className="h-3.5 w-3.5" />
-          </span>
+          </button>
         </div>
       </div>
+
+      {regenMessage && <InlineError message={`Regenerate failed: ${regenMessage}`} onRetry={handleRegenerate} />}
 
       {/* ── 2. Verdict Banner (Req 5.1) ────────────────────────────────────── */}
       <div style={cardStyle} className="rounded-xl border p-5 space-y-4">
@@ -359,29 +373,24 @@ export function ForensicCaseFile({
         </div>
       </div>
 
-      {/* ── 3. Signal Strength | Evidence Completeness (Req 5.2) ───────────── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* ── 3. Signal Strength | Evidence Completeness | Data Quality ─────── */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {/* Signal Strength */}
         <div style={cardStyle} className="rounded-xl border p-5 space-y-3">
           {sectionLabel("Signal Strength")}
           <div className="flex flex-wrap gap-6">
             <div>
-              <div style={{ color: "var(--text-secondary)" }} className="text-xs mb-1">
-                Z-score
-              </div>
-              <div className="font-mono text-2xl font-semibold tabular-nums">
-                {anomaly.price_z_score.toFixed(2)}
-              </div>
+              <div style={{ color: "var(--text-secondary)" }} className="text-xs mb-1">Z-score</div>
+              <div className="font-mono text-2xl font-semibold tabular-nums">{anomaly.price_z_score.toFixed(2)}</div>
             </div>
             <div>
-              <div style={{ color: "var(--text-secondary)" }} className="text-xs mb-1">
-                Volume Ratio
-              </div>
-              <div className="font-mono text-2xl font-semibold tabular-nums">
-                {fmtNum(anomaly.volume_ratio, "x")}
-              </div>
+              <div style={{ color: "var(--text-secondary)" }} className="text-xs mb-1">Volume Ratio</div>
+              <div className="font-mono text-2xl font-semibold tabular-nums">{fmtNum(anomaly.volume_ratio, "x")}</div>
             </div>
           </div>
+          <p style={{ color: "var(--text-muted)" }} className="text-[11px]">
+            Rule-based tier ({anomaly.signal_tier}), not a calibrated probability.
+          </p>
         </div>
 
         {/* Evidence Completeness */}
@@ -390,15 +399,58 @@ export function ForensicCaseFile({
           {loading ? (
             <SkeletonBlock height="h-8" width="w-16" />
           ) : (
-            <div>
-              <div className="font-mono text-2xl font-semibold tabular-nums">
-                {directNewsCount ?? "—"}
-              </div>
-              <div style={{ color: "var(--text-secondary)" }} className="text-xs mt-1">
-                Direct news articles found
-              </div>
-            </div>
+            <ul className="space-y-1.5 text-xs">
+              <li className="flex justify-between gap-3">
+                <span style={{ color: "var(--text-secondary)" }}>Company news</span>
+                <span className="font-mono">{directNewsCount ?? "—"}</span>
+              </li>
+              <li className="flex justify-between gap-3">
+                <span style={{ color: "var(--text-secondary)" }}>Market context articles</span>
+                <span className="font-mono">{contextCount ?? "—"}</span>
+              </li>
+              <li className="flex justify-between gap-3">
+                <span style={{ color: "var(--text-secondary)" }}>Sector benchmark</span>
+                <span className={anomaly.sector_change_pct != null ? "text-up" : "text-warn"}>
+                  {anomaly.sector_change_pct != null ? "Available" : "Unavailable"}
+                </span>
+              </li>
+              <li className="flex justify-between gap-3">
+                <span style={{ color: "var(--text-secondary)" }}>Nifty 50 benchmark</span>
+                <span className={anomaly.market_return_pct != null ? "text-up" : "text-warn"}>
+                  {anomaly.market_return_pct != null ? "Available" : "Unavailable"}
+                </span>
+              </li>
+            </ul>
           )}
+        </div>
+
+        {/* Data Quality */}
+        <div style={cardStyle} className="rounded-xl border p-5 space-y-3">
+          {sectionLabel("Data Quality")}
+          {dataMode ? (
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+              {Object.entries(dataMode).map(([k, v]) => (
+                <ProvenanceBadge key={k} label={k.charAt(0).toUpperCase() + k.slice(1)} mode={v} />
+              ))}
+            </div>
+          ) : (
+            <p style={{ color: "var(--text-muted)" }} className="text-xs">
+              {loading ? "Loading…" : "Data mode unavailable."}
+            </p>
+          )}
+          <p className="text-xs">
+            {freshness == null || freshness.is_stale == null ? (
+              <span style={{ color: "var(--text-muted)" }}>Price freshness unknown.</span>
+            ) : freshness.is_stale ? (
+              <span className="text-warn">
+                Stale: latest prices {freshness.age_days != null ? `${freshness.age_days} days old` : "are old"} (limit {freshness.stale_after_days}d).
+              </span>
+            ) : (
+              <span className="text-up">
+                Fresh: latest prices {freshness.age_days != null ? `${freshness.age_days} days old` : "current"}.
+              </span>
+            )}
+          </p>
         </div>
       </div>
 
@@ -425,8 +477,8 @@ export function ForensicCaseFile({
             <SkeletonBlock height="h-4" width="w-5/6" />
             <SkeletonBlock height="h-4" width="w-3/4" />
           </div>
-        ) : error ? (
-          <InlineError message={error} onRetry={refetch} />
+        ) : reportError ? (
+          <InlineError message={reportError} onRetry={refetch} />
         ) : investigation === null ? (
           /* Req 10.4 — prompt when no report yet */
           <div
@@ -449,8 +501,8 @@ export function ForensicCaseFile({
                 >
                   {sec.label}
                 </div>
-                <div className="text-sm leading-relaxed md:col-span-3">
-                  {sec.content}
+                <div className="md:col-span-3">
+                  <ReportContent text={sec.content} />
                 </div>
               </div>
             ))}
@@ -540,7 +592,7 @@ export function ForensicCaseFile({
           dataMode={evidence?.data_mode}
           cutoffTimestamp={evidence?.cutoff_timestamp}
           loading={loading}
-          error={error}
+          error={evidenceError}
           onRetry={refetch}
         />
       </div>
@@ -587,6 +639,8 @@ export function ForensicCaseFile({
           </div>
         </div>
       )}
+
+      <DistributionChart anomalies={allAnomalies} selected={anomaly} />
 
       {/* ── 8. Export button (Req 5.9) ─────────────────────────────────────── */}
       <ExportButton

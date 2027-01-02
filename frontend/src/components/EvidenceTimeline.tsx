@@ -15,6 +15,7 @@
 import { ExternalLink } from "lucide-react";
 import type { EvidenceItem } from "../types";
 import { InlineError } from "./InlineError";
+import { fmtDateTime } from "../utils";
 import { ProvenanceBadge } from "./MarketPulseStrip";
 import { SkeletonBlock } from "./SkeletonBlock";
 
@@ -29,7 +30,7 @@ export interface EvidenceTimelineProps {
   marketContext: EvidenceItem[];
   /** Per-source provenance map, e.g. { prices: "live", news: "demo", ai: "demo" } */
   dataMode?: Record<string, string> | null;
-  /** ISO-8601 cutoff timestamp (informational, not rendered here) */
+  /** ISO-8601 replay cutoff; when set, a banner states the evidence window */
   cutoffTimestamp?: string | null;
   loading?: boolean;
   error?: string | null;
@@ -45,14 +46,6 @@ const cardStyle: React.CSSProperties = {
   borderColor: "var(--border-hairline)",
 };
 
-/** Extract HH:MM from an ISO timestamp; fall back to the date portion. */
-function formatTimeLabel(ts: string): string {
-  const timeMatch = ts.match(/(\d{2}:\d{2})/);
-  if (timeMatch) return timeMatch[1];
-  // If only a date string (YYYY-MM-DD), show it as-is
-  return ts.slice(0, 10);
-}
-
 /** Colour class for sentiment chip. */
 function sentimentClass(sentiment: string | null | undefined): string {
   if (sentiment === "Positive") return "text-[#10B981]";
@@ -66,70 +59,62 @@ function sentimentClass(sentiment: string | null | undefined): string {
 
 function EvidenceRow({ ev }: { ev: EvidenceItem }) {
   const isDemo = Boolean(ev.is_demo) || Boolean(ev.url && ev.url.includes("example.com"));
+  const isFact = ev.event_type === "quantitative_fact";
 
   return (
-    <div
-      style={{ borderColor: "var(--border-hairline)" }}
-      className="grid grid-cols-[88px_1fr] gap-6 border-b p-5 last:border-b-0"
-    >
-      {/* Timestamp column */}
-      <div style={{ color: "var(--text-secondary)" }} className="font-mono text-xs pt-0.5">
-        {formatTimeLabel(ev.timestamp)}
-      </div>
-
-      {/* Content column */}
-      <div className="space-y-1.5">
-        {/* Meta row: source / sentiment / demo badge */}
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          {ev.event_type === "quantitative_fact" ? (
-            <span className="font-medium text-amber-500">Market fact</span>
-          ) : (
-            <span style={{ color: "var(--text-secondary)" }} className="font-medium">
-              {ev.source || "Financial Press"}
-            </span>
-          )}
-
-          {ev.sentiment && (
-            <span className={`font-medium ${sentimentClass(ev.sentiment)}`}>
-              {ev.sentiment}
-            </span>
-          )}
-
-          {isDemo && (
-            <span
-              style={{
-                borderColor: "var(--border-hairline)",
-                color: "var(--text-secondary)",
-              }}
-              className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
-            >
-              Demo
-            </span>
-          )}
-        </div>
-
-        {/* Headline */}
-        <div className="text-sm font-semibold">{ev.title}</div>
-
-        {/* Details */}
-        {ev.details && (
-          <p style={{ color: "var(--text-secondary)" }} className="text-xs leading-relaxed">
-            {ev.details}
-          </p>
+    <div style={{ borderColor: "var(--border-hairline)" }} className="space-y-1.5 border-b p-4 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+        {isFact ? (
+          <span className="font-medium text-amber-500">Market fact</span>
+        ) : (
+          <span style={{ color: "var(--text-secondary)" }} className="font-medium">
+            {ev.source || "Unknown source"}
+          </span>
         )}
-
-        {/* External link */}
-        {ev.url && (
-          <a
-            href={ev.url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 pt-1 text-xs font-medium text-blue-500 hover:underline"
+        {ev.relevance && (
+          <span
+            className={`rounded border px-1.5 py-0.5 text-[10px] ${
+              ev.relevance === "direct"
+                ? "border-[#20b8cd]/40 text-[#20b8cd]"
+                : "border-[#5b9bd5]/40 text-[#5b9bd5]"
+            }`}
           >
-            Open source article <ExternalLink className="h-3 w-3" />
-          </a>
+            {ev.relevance === "direct" ? "Company" : "Market context"}
+          </span>
+        )}
+        {ev.sentiment && <span className={`font-medium ${sentimentClass(ev.sentiment)}`}>{ev.sentiment}</span>}
+        {isDemo && (
+          <span
+            style={{ borderColor: "var(--border-hairline)", color: "var(--text-secondary)" }}
+            className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
+          >
+            Demo
+          </span>
         )}
       </div>
+
+      <div className="text-sm font-semibold">{ev.title}</div>
+
+      <div style={{ color: "var(--text-muted)" }} className="font-mono text-[11px]">
+        {isFact ? "Market close" : "Published"} {fmtDateTime(ev.timestamp)}
+      </div>
+
+      {ev.details && (
+        <p style={{ color: "var(--text-secondary)" }} className="text-xs leading-relaxed">
+          {ev.details}
+        </p>
+      )}
+
+      {ev.url && (
+        <a
+          href={ev.url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 pt-0.5 text-xs font-medium text-[#20b8cd] hover:underline"
+        >
+          Open source article <ExternalLink className="h-3 w-3" />
+        </a>
+      )}
     </div>
   );
 }
@@ -144,8 +129,7 @@ function SectionSkeleton() {
       <SkeletonBlock height="h-4" width="w-40" />
       <div style={cardStyle} className="rounded-xl border divide-y divide-[var(--border-hairline)]">
         {[0, 1].map((i) => (
-          <div key={i} className="grid grid-cols-[88px_1fr] gap-6 p-5">
-            <SkeletonBlock height="h-3" width="w-12" />
+          <div key={i} className="p-4">
             <div className="space-y-2">
               <SkeletonBlock height="h-3" width="w-24" />
               <SkeletonBlock height="h-4" width="w-full" />
@@ -166,6 +150,7 @@ export function EvidenceTimeline({
   events,
   marketContext,
   dataMode,
+  cutoffTimestamp,
   loading,
   error,
   onRetry,
@@ -203,6 +188,12 @@ export function EvidenceTimeline({
             />
           ))}
         </div>
+      )}
+
+      {cutoffTimestamp && (
+        <p style={{ color: "var(--text-secondary)" }} className="text-xs">
+          Evidence limited to articles published by {fmtDateTime(cutoffTimestamp)}. Retrieval time is not recorded by the API.
+        </p>
       )}
 
       {/* ── Direct Company News (Req 13.1, 13.2, 13.3, 13.7) ─────────────── */}

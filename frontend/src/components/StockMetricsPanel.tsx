@@ -5,8 +5,8 @@
  * Requirements: 4.1, 4.2, 4.3, 4.4, 4.5
  */
 
-import React, { useCallback, useEffect, useState } from "react";
-import type { StockMetrics } from "../types";
+import React from "react";
+import { useAsync } from "../hooks";
 import { api } from "../api";
 import { fmtNum, fmtPct } from "../utils";
 import { InlineError } from "./InlineError";
@@ -77,32 +77,10 @@ function KpiCard({ label, value, color }: KpiCardProps): React.ReactElement {
 }
 
 export function StockMetricsPanel({ symbol }: StockMetricsPanelProps): React.ReactElement {
-  const [metrics, setMetrics] = useState<StockMetrics | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const fetchMetrics = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    api
-      .getStockMetrics(symbol)
-      .then((data) => {
-        setMetrics(data);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : "Failed to load metrics");
-        setLoading(false);
-      });
-  }, [symbol]);
-
-  // Re-fetch whenever symbol changes; reset state on each new symbol
-  useEffect(() => {
-    setMetrics(null);
-    setLoading(true);
-    setError(null);
-    fetchMetrics();
-  }, [fetchMetrics]);
+  const { data: metrics, error, loading, retry: fetchMetrics } = useAsync(
+    () => api.getStockMetrics(symbol),
+    `metrics-${symbol}`
+  );
 
   const cardStyle: React.CSSProperties = {
     backgroundColor: "var(--bg-surface)",

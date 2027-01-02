@@ -19,7 +19,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from ai_engine import build_fallback_report, generate_investigation_report
-from anomaly_engine import find_similar_historical_events, run_replay_detection
+from anomaly_engine import (
+    BASELINE_WINDOW,
+    find_similar_historical_events,
+    run_replay_detection,
+)
 from database import get_db_connection, init_db
 from news_service import fetch_news_for_date
 from routes_market import router as market_router
@@ -493,6 +497,10 @@ def create_investigation(payload: InvestigationRequest):
         "volume_ratio": row["volume_ratio"],
         "sector_name": row["sector_name"],
         "sector_change_pct": sector_change,
+        "sector_return_pct": sector_change,
+        "market_return_pct": row["market_return"],
+        "calculation_window": BASELINE_WINDOW,
+        "event_category": row["event_category"],
         "relative_return_pct": row["relative_return"],
         "classification": row["classification"],
         "signal_tier": row["signal_tier"],

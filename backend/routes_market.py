@@ -266,11 +266,17 @@ def get_anomaly_peers(anomaly_id: int) -> PeersResponse:
     `sector_wide` when at least half of the peers moved in the same direction
     by at least half as much as the subject stock, otherwise `company_specific`.
     It is `null` when no peer has data for that day.
+
+    `event_category` is the engine's stored 4-way classification (Company-specific,
+    Sector-wide, Market-wide, Mixed / unconfirmed) and `market_return_pct` is the
+    Nifty 50 return that day; both are `null` when unavailable. `verdict` is the
+    peer-based view and can differ from `event_category`, which also uses the
+    broad market.
     """
     with get_db() as conn:
         anom = conn.execute(
             """
-            SELECT a.id, a.symbol, a.date, s.sector_name
+            SELECT a.id, a.symbol, a.date, a.event_category, a.market_return, s.sector_name
             FROM anomalies a JOIN stocks s ON a.symbol = s.symbol
             WHERE a.id = ?
             """,
@@ -327,6 +333,8 @@ def get_anomaly_peers(anomaly_id: int) -> PeersResponse:
         date=anom["date"],
         sector_name=anom["sector_name"],
         sector_return_pct=sector_ret,
+        market_return_pct=anom["market_return"],
+        event_category=anom["event_category"],
         peer_median_return_pct=peer_median,
         verdict=verdict,
         verdict_basis=(
@@ -465,6 +473,7 @@ def export_investigation(
         f"| Broad-market return | {_fmt(a['market_return'], '%')} |",
         f"| Relative return vs sector | {_fmt(a['relative_return'], '%')} |",
         f"| Classification | {a['classification']} |",
+        f"| Event category | {_fmt(a['event_category'])} |",
         f"| Signal tier | {a['signal_tier']} |",
         "",
         "## Evidence Snapshot",

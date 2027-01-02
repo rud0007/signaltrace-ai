@@ -260,3 +260,75 @@ def fetch_news_for_date(
             pass
 
     return _deduplicate_and_filter(raw_articles, company_name, symbol, max_items=max_items)
+
+
+# ---------------------------------------------------------------------------
+# Read-time relevance classification (no schema change; works on stored rows)
+# ---------------------------------------------------------------------------
+
+_LEGAL_SUFFIXES = {"limited", "ltd", "ltd."}
+_CORPORATE_SUFFIXES = _LEGAL_SUFFIXES | {
+    "india", "industries", "laboratories", "pharmaceutical", "pharmaceuticals", "bank", "services",
+}
+
+_MARKET_KEYWORDS = [
+    "nifty", "sensex", "market", "markets", "index", "indices", "rbi", "fed", "treasury",
+    "rupee", "fii", "dii", "inflation", "bond yield", "sebi", "gdp",
+]
+
+_SECTOR_KEYWORDS = {
+    "it": ["it majors", "it stocks", "it sector", "it services", "tech", "software", "us enterprise"],
+    "bank": ["bank", "banking", "psu", "nbfc", "liquidity", "lender", "nim"],
+    "auto": ["auto", "automobile", "passenger vehicle", "pv makers", "wholesale", "ev "],
+    "pharma": ["pharma", "drug", "usfda", "healthcare", "generic"],
+}
+
+
+def _company_terms(company_name: str, symbol: Optional[str]) -> List[str]:
+    """Distinctive terms that identify the company itself (strict: no generic first-word match)."""
+    name = company_name.lower().strip()
+    terms = [name] if name else []
+    tokens = [t for t in name.replace(",", " ").split() if t]
+    legal_free = [t for t in tokens if t not in _LEGAL_SUFFIXES]
+    if legal_free and " ".join(legal_free) != name:
+        terms.append(" ".join(legal_free))
+    if len(legal_free) == 1 and len(legal_free[0]) >= 4:
+        terms.append(legal_free[0])  # e.g. "infosys", "wipro"
+    core = [t for t in tokens if t not in _CORPORATE_SUFFIXES and t not in {"of", "the", "and"}]
+    if len(core) >= 2:
+        terms.append(" ".join(core))  # e.g. "tata motors passenger vehicles"
+    if len(core) >= 3:
+        terms.append(" ".join(core[:2]))  # e.g. "tata motors", "maruti suzuki"
+    for key, aliases in COMPANY_ALIASES.items():
+        if key in name or (name and name in key):
+            terms.extend(aliases)
+            terms.append(key)
+    if symbol:
+        terms.append(symbol.lower().replace(".ns", "").replace(".bo", "").strip())
+    return [t for t in dict.fromkeys(terms) if t]
+
+
+def classify_news_relevance(
+    headline: str,
+    company_name: str,
+    symbol: Optional[str] = None,
+    sector_name: Optional[str] = None,
+) -> str:
+    """Return 'direct' (names the company/ticker), 'market_context' (sector or
+    broad-market story) or 'irrelevant'. Keyword heuristic, not a semantic model.
+    """
+    text = f" {re.sub(r'[^a-z0-9&. ]', ' ', headline.lower())} "
+    text = re.sub(r"\s+", " ", text)
+    for term in _company_terms(company_name, symbol):
+        if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text):
+            return "direct"
+
+    sector_low = (sector_name or "").lower()
+    keywords = list(_MARKET_KEYWORDS)
+    for key, words in _SECTOR_KEYWORDS.items():
+        if re.search(rf"\b{key}\b", sector_low):
+            keywords.extend(words)
+    for kw in keywords:
+        if re.search(rf"(?<![a-z0-9]){re.escape(kw.strip())}(?![a-z0-9])", text):
+            return "market_context"
+    return "irrelevant"

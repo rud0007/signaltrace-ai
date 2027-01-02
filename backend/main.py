@@ -24,8 +24,21 @@ from anomaly_engine import (
     find_similar_historical_events,
     run_replay_detection,
 )
+from data_mode import data_mode_block
 from database import get_db_connection, init_db
-from news_service import fetch_news_for_date
+from metrics import symbol_metrics
+from news_service import (
+    _canonicalize_url,
+    _normalize_title,
+    classify_news_relevance,
+    fetch_news_for_date,
+)
+from replay_utils import (
+    parse_timestamp,
+    published_by_cutoff,
+    replay_cutoff_iso,
+    validate_iso_date,
+)
 from routes_market import router as market_router
 from schemas import (
     AnomalyDetail,
@@ -152,43 +165,22 @@ def _get_market_change_pct(conn, symbol: str, date_str: str) -> Optional[float]:
 
 
 def _compute_latest_indicators(conn, symbol: str):
-    """Compute latest trading day's return, 20-day return Z-score, and 20-day volume ratio."""
-    rows = conn.execute(
-        """
-        SELECT date, close, volume
-        FROM historical_prices
-        WHERE symbol = ?
-        ORDER BY date DESC
-        LIMIT 30
-        """,
-        (symbol,),
-    ).fetchall()
-    if len(rows) < 2:
-        return None, None, None, None
+    """Latest price, return, Z-score and volume ratio via the shared metric engine.
 
-    df = pd.DataFrame([dict(r) for r in reversed(rows)])
-    df["ret"] = df["close"].pct_change() * 100.0
-    latest_price = round(float(df["close"].iloc[-1]), 2)
-    latest_ret = (
-        round(float(df["ret"].iloc[-1]), 2) if pd.notna(df["ret"].iloc[-1]) else None
-    )
+    Any value that cannot be computed honestly (short history, zero std, zero
+    volume baseline) is None.
+    """
+    mt = symbol_metrics(conn, symbol)
+    return mt["close"], mt["return_pct"], mt["z_score"], mt["volume_ratio"]
 
-    hist_rets = df["ret"].iloc[:-1].dropna()
-    latest_z = None
-    if (
-        len(hist_rets) >= 5
-        and hist_rets.std()
-        and hist_rets.std() > 0
-        and latest_ret is not None
-    ):
-        latest_z = round(float((latest_ret - hist_rets.mean()) / hist_rets.std()), 2)
 
-    hist_vols = df["volume"].iloc[:-1]
-    latest_vol_ratio = None
-    if len(hist_vols) >= 5 and hist_vols.median() and hist_vols.median() > 0:
-        latest_vol_ratio = round(float(df["volume"].iloc[-1] / hist_vols.median()), 2)
-
-    return latest_price, latest_ret, latest_z, latest_vol_ratio
+def _parse_date_param(value: str, name: str) -> str:
+    try:
+        return validate_iso_date(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail=f"`{name}` must be a valid date in YYYY-MM-DD format"
+        )
 
 
 def _build_anomaly_detail(conn, row) -> AnomalyDetail:
@@ -218,35 +210,52 @@ def _build_anomaly_detail(conn, row) -> AnomalyDetail:
     )
 
 
+def _sector_change_for(conn, row) -> Optional[float]:
+    """Sector return for an anomaly row: stored value first, else derived from prices."""
+    if row["sector_return"] is not None:
+        return row["sector_return"]
+    return _get_sector_change_pct(conn, row["symbol"], row["date"])
+
+
 def _ensure_evidence_for_anomaly(
     conn, row, cutoff_date: Optional[str] = None
 ) -> List[dict]:
-    """Resolve and persist evidence before report generation to prevent race conditions."""
+    """Resolve and persist evidence before report generation to prevent race conditions.
+
+    Returns relevant stored news as dicts, each tagged `relevance`:
+    "direct" (names the company or ticker) or "market_context" (sector / broad
+    market story). Irrelevant articles are dropped, duplicates (same URL or
+    headline) are collapsed, and with `cutoff_date` only items provably
+    published by 15:30 IST on that date are kept (see replay_utils).
+    """
     anomaly_id = row["id"]
-    if cutoff_date:
-        cached_news = conn.execute(
-            """
-            SELECT * FROM news_articles
-            WHERE anomaly_id = ? AND substr(published_at, 1, 10) <= ?
-            ORDER BY published_at ASC
-            """,
-            (anomaly_id, cutoff_date),
-        ).fetchall()
-    else:
-        cached_news = conn.execute(
+    stored = [
+        dict(n)
+        for n in conn.execute(
             "SELECT * FROM news_articles WHERE anomaly_id = ? ORDER BY published_at ASC",
             (anomaly_id,),
         ).fetchall()
+    ]
 
-    news_items = [dict(n) for n in cached_news]
-    if not news_items:
-        fetched = fetch_news_for_date(
-            row["company_name"], row["date"], max_items=5, symbol=row["symbol"]
-        )
+    # Fetch only when nothing is stored at all. A replay whose cutoff hides every
+    # stored article must not trigger a provider call.
+    if not stored:
+        try:
+            fetched = fetch_news_for_date(
+                row["company_name"], row["date"], max_items=5, symbol=row["symbol"]
+            )
+        except Exception:
+            logger.exception("News provider failed for anomaly %s", anomaly_id)
+            fetched = []
         for item in fetched:
-            if cutoff_date and item["published_at"][:10] > cutoff_date:
+            if (
+                classify_news_relevance(
+                    item["headline"], row["company_name"], row["symbol"], row["sector_name"]
+                )
+                == "irrelevant"
+            ):
                 continue
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO news_articles (anomaly_id, published_at, headline, source, url, sentiment, is_demo)
                 VALUES (?, ?, ?, ?, ?, ?, 0)
@@ -260,12 +269,58 @@ def _ensure_evidence_for_anomaly(
                     item["sentiment"],
                 ),
             )
-            item_copy = dict(item)
-            item_copy["is_demo"] = 0
-            news_items.append(item_copy)
+            stored.append(
+                {
+                    "id": cur.lastrowid,
+                    "anomaly_id": anomaly_id,
+                    "published_at": item["published_at"],
+                    "headline": item["headline"],
+                    "source": item["source"],
+                    "url": item["url"],
+                    "sentiment": item["sentiment"],
+                    "is_demo": 0,
+                    "fetched_live": True,
+                }
+            )
         conn.commit()
 
-    return news_items
+    items: List[dict] = []
+    seen = set()
+    for n in stored:
+        if cutoff_date and not published_by_cutoff(n["published_at"], cutoff_date):
+            continue
+        dedupe_key = _canonicalize_url(n.get("url") or "") or _normalize_title(n["headline"])
+        title_key = _normalize_title(n["headline"])
+        if dedupe_key in seen or title_key in seen:
+            continue
+        relevance = classify_news_relevance(
+            n["headline"], row["company_name"], row["symbol"], row["sector_name"]
+        )
+        if relevance == "irrelevant":
+            continue
+        seen.update({dedupe_key, title_key})
+        n["relevance"] = relevance
+        items.append(n)
+
+    far_past = parse_timestamp("0001-01-01T00:00:00+00:00")
+    items.sort(key=lambda n: parse_timestamp(n["published_at"]) or far_past)
+    return items
+
+
+def _news_to_evidence(n: dict) -> EvidenceItem:
+    is_demo = bool(n.get("is_demo", 0))
+    return EvidenceItem(
+        timestamp=n["published_at"],
+        event_type="news",
+        title=n["headline"],
+        details=f"Source: {n['source']} | Sentiment: {n['sentiment']}"
+        + (" | Demo Data" if is_demo else ""),
+        source=n["source"],
+        url=n["url"],
+        sentiment=n["sentiment"],
+        is_demo=is_demo,
+        relevance=n.get("relevance"),
+    )
 
 
 @app.get("/")
@@ -388,6 +443,8 @@ def get_anomaly(anomaly_id: int):
 def get_anomaly_evidence(
     anomaly_id: int, cutoff_date: Optional[str] = Query(default=None)
 ):
+    if cutoff_date is not None:
+        cutoff_date = _parse_date_param(cutoff_date, "cutoff_date")
     conn = get_db_connection()
     row = conn.execute(
         """
@@ -402,26 +459,16 @@ def get_anomaly_evidence(
         conn.close()
         raise HTTPException(status_code=404, detail="Anomaly not found")
 
-    sector_change = _get_sector_change_pct(conn, row["symbol"], row["date"])
+    sector_change = _sector_change_for(conn, row)
     news_items = _ensure_evidence_for_anomaly(conn, row, cutoff_date=cutoff_date)
     conn.close()
 
-    events: List[EvidenceItem] = []
-    for n in news_items:
-        is_demo = bool(n.get("is_demo", 0))
-        events.append(
-            EvidenceItem(
-                timestamp=n["published_at"],
-                event_type="news",
-                title=n["headline"],
-                details=f"Source: {n['source']} | Sentiment: {n['sentiment']}"
-                + (" | Demo Data" if is_demo else ""),
-                source=n["source"],
-                url=n["url"],
-                sentiment=n["sentiment"],
-                is_demo=is_demo,
-            )
-        )
+    events: List[EvidenceItem] = [
+        _news_to_evidence(n) for n in news_items if n["relevance"] == "direct"
+    ]
+    market_context: List[EvidenceItem] = [
+        _news_to_evidence(n) for n in news_items if n["relevance"] == "market_context"
+    ]
 
     sector_text = f"{sector_change}%" if sector_change is not None else "unavailable"
     events.append(
@@ -439,6 +486,9 @@ def get_anomaly_evidence(
         symbol=row["symbol"],
         date=row["date"],
         events=events,
+        market_context=market_context,
+        cutoff_timestamp=replay_cutoff_iso(cutoff_date) if cutoff_date else None,
+        data_mode=data_mode_block(news_items),
     )
 
 
@@ -452,12 +502,32 @@ def create_investigation(payload: InvestigationRequest):
             (payload.anomaly_id,),
         ).fetchone()
         if existing:
+            ids = [
+                int(i)
+                for i in (existing["evidence_snapshot_ids"] or "").split(",")
+                if i.strip().isdigit()
+            ]
+            snapshot = []
+            if ids:
+                marks = ",".join("?" * len(ids))
+                snapshot = [
+                    dict(r)
+                    for r in conn.execute(
+                        f"SELECT * FROM news_articles WHERE id IN ({marks})", ids
+                    ).fetchall()
+                ]
             conn.close()
             return InvestigationResponse(
                 anomaly_id=existing["anomaly_id"],
                 report_markdown=existing["report_markdown"],
                 generation_mode=existing["generation_mode"],
                 created_at=existing["created_at"],
+                data_mode=data_mode_block(
+                    snapshot,
+                    ai="live_llm"
+                    if existing["generation_mode"] == "llm"
+                    else "deterministic_fallback",
+                ),
             )
 
     row = conn.execute(
@@ -474,10 +544,10 @@ def create_investigation(payload: InvestigationRequest):
         raise HTTPException(status_code=404, detail="Anomaly not found")
 
     news_rows = _ensure_evidence_for_anomaly(conn, row)
-    sector_change = _get_sector_change_pct(conn, row["symbol"], row["date"])
+    sector_change = _sector_change_for(conn, row)
 
-    news_list = [
-        {
+    def _as_llm_item(n: dict) -> dict:
+        return {
             "timestamp": n["published_at"],
             "headline": n["headline"],
             "source": n["source"],
@@ -485,8 +555,9 @@ def create_investigation(payload: InvestigationRequest):
             "sentiment": n["sentiment"],
             "is_demo": bool(n.get("is_demo", 0)),
         }
-        for n in news_rows
-    ]
+
+    news_list = [_as_llm_item(n) for n in news_rows if n["relevance"] == "direct"]
+    context_list = [_as_llm_item(n) for n in news_rows if n["relevance"] == "market_context"]
 
     llm_payload = {
         "symbol": row["symbol"],
@@ -505,6 +576,7 @@ def create_investigation(payload: InvestigationRequest):
         "classification": row["classification"],
         "signal_tier": row["signal_tier"],
         "news_items": news_list,
+        "market_context_items": context_list,
     }
 
     try:
@@ -531,6 +603,9 @@ def create_investigation(payload: InvestigationRequest):
         report_markdown=report_md,
         generation_mode=mode,
         created_at=now,
+        data_mode=data_mode_block(
+            news_rows, ai="live_llm" if mode == "llm" else "deterministic_fallback"
+        ),
     )
 
 
@@ -539,6 +614,7 @@ def run_historical_replay(
     symbol: str = Query(..., examples=["SBIN.NS"]),
     date: str = Query(..., examples=["2026-12-16"]),
 ):
+    date = _parse_date_param(date, "date")
     sym = symbol.upper()
     conn = get_db_connection()
 
@@ -616,19 +692,29 @@ def run_historical_replay(
     if anom_row:
         existing_rep = conn.execute(
             """
-            SELECT report_markdown
+            SELECT report_markdown, created_at
             FROM investigation_reports
-            WHERE anomaly_id = ? AND substr(created_at, 1, 10) <= ?
+            WHERE anomaly_id = ?
             """,
-            (anom_row["id"], date),
+            (anom_row["id"],),
         ).fetchone()
-        if existing_rep:
+        # A report only exists "as of" the replay if it was written by 15:30 IST that day.
+        if existing_rep and published_by_cutoff(existing_rep["created_at"], date):
             report_md = existing_rep["report_markdown"]
 
     conn.close()
 
+    market_context: List[EvidenceItem] = []
+    mode_items: List[dict] = []
     if anom_row:
-        evidence = get_anomaly_evidence(anom_row["id"], cutoff_date=date).events
+        ev = get_anomaly_evidence(anom_row["id"], cutoff_date=date)
+        evidence = ev.events
+        market_context = ev.market_context
+        mode_items = [
+            {"is_demo": e.is_demo}
+            for e in (*ev.events, *ev.market_context)
+            if e.event_type == "news"
+        ]
 
     return ReplayResponse(
         symbol=sym,
@@ -638,6 +724,9 @@ def run_historical_replay(
         history=history,
         evidence=evidence,
         report_markdown=report_md,
+        market_context=market_context,
+        cutoff_timestamp=replay_cutoff_iso(date),
+        data_mode=data_mode_block(mode_items),
     )
 
 

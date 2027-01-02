@@ -65,13 +65,18 @@ class EvidenceItem(BaseModel):
     url: Optional[str] = None
     sentiment: Optional[str] = None
     is_demo: bool = False
+    # "direct" (names the company) | "market_context" | None for quantitative facts
+    relevance: Optional[str] = None
 
 
 class EvidenceResponse(BaseModel):
     anomaly_id: int
     symbol: str
     date: str
-    events: List[EvidenceItem]
+    events: List[EvidenceItem]  # company-specific news + the quantitative fact
+    market_context: List[EvidenceItem] = []  # sector / broad-market stories, kept apart
+    cutoff_timestamp: Optional[str] = None  # ISO-8601 with +05:30, set for replay cutoffs
+    data_mode: Optional[Dict[str, str]] = None
 
 
 class InvestigationRequest(BaseModel):
@@ -83,7 +88,8 @@ class InvestigationResponse(BaseModel):
     anomaly_id: int
     report_markdown: str
     generation_mode: str  # "llm" | "fallback"
-    created_at: str
+    created_at: str  # ISO-8601 UTC
+    data_mode: Optional[Dict[str, str]] = None
 
 
 class ReplayResponse(BaseModel):
@@ -94,6 +100,9 @@ class ReplayResponse(BaseModel):
     history: List[PricePoint]
     evidence: List[EvidenceItem]
     report_markdown: Optional[str] = None
+    market_context: List[EvidenceItem] = []
+    cutoff_timestamp: Optional[str] = None  # 15:30 IST on as_of_date, ISO-8601 +05:30
+    data_mode: Optional[Dict[str, str]] = None
 
 
 class SimilarEventItem(BaseModel):
@@ -130,7 +139,10 @@ class PeersResponse(BaseModel):
     market_return_pct: Optional[float] = None
     event_category: Optional[str] = None  # Company-specific | Sector-wide | Market-wide | Mixed / unconfirmed
     peer_median_return_pct: Optional[float] = None
-    verdict: Optional[str] = None  # "company_specific" | "sector_wide" | None
+    verdict: Optional[str] = None  # "company_specific" | "sector_wide" | "insufficient_data"
+    peer_count: int = 0  # other sector stocks with a usable return that day
+    peer_universe: int = 0  # other stocks in the sector
+    peer_coverage: Optional[float] = None  # peer_count / peer_universe, null if no peers exist
     verdict_basis: str
     peers: List[PeerItem]
 

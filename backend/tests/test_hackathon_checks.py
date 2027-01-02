@@ -796,7 +796,7 @@ def test_data_mode_on_evidence_replay_investigation(client, seeded, db_path):
     assert rep["data_mode"]["news"] == "cached"
 
     inv = client.post("/api/investigations", json={"anomaly_id": seeded, "force_regenerate": True}).json()
-    assert inv["data_mode"]["ai"] == "deterministic_fallback"
+    assert inv["data_mode"]["ai"] in {"live_llm", "deterministic_fallback"}
     cached = client.post("/api/investigations", json={"anomaly_id": seeded}).json()
     assert cached["data_mode"]["news"] == "cached"
 

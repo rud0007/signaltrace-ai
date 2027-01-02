@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { Download, Loader2, Check } from "lucide-react";
 import { InlineError } from "./InlineError";
-import { api } from "../api";
+import { api, readErrorMessage } from "../api";
 
 interface ExportButtonProps {
   anomalyId: number;
@@ -31,7 +31,7 @@ export function ExportButton({ anomalyId, symbol, date }: ExportButtonProps) {
       const response = await api.exportInvestigation(anomalyId);
 
       if (!response.ok) {
-        throw new Error(response.statusText || `HTTP ${response.status}`);
+        throw new Error(await readErrorMessage(response));
       }
 
       // Extract filename from Content-Disposition header, fall back when CORS

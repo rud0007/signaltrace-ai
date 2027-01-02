@@ -52,6 +52,8 @@ export interface EvidenceItem {
   url?: string | null;
   sentiment?: string | null;
   is_demo?: boolean;
+  /** "direct" = names the company; "market_context" = sector / broad-market story. */
+  relevance?: "direct" | "market_context" | null;
 }
 
 export interface EvidenceResponse {
@@ -69,6 +71,7 @@ export interface InvestigationResponse {
   report_markdown: string;
   generation_mode: "llm" | "fallback";
   created_at: string;
+  data_mode?: Record<string, string> | null;
 }
 
 export interface ReplayResponse {
@@ -80,6 +83,8 @@ export interface ReplayResponse {
   evidence: EvidenceItem[];
   report_markdown: string | null;
   market_context: EvidenceItem[];
+  /** 15:30 IST on as_of_date, ISO-8601 with +05:30 offset. */
+  cutoff_timestamp: string | null;
   data_mode: Record<string, string> | null;
 }
 
@@ -118,12 +123,18 @@ export interface SystemHealth {
   };
   data_freshness: {
     latest_market_date: string | null;
+    age_days: number | null;
+    is_stale: boolean | null;
+    stale_after_days: number;
+    market_timezone: string;
     checked_at: string;
   };
   dependencies: {
     market_data_mode: string;
     ai_mode: string;
+    price_basis: string;
   };
+  data_mode: { prices: string; ai: string };
 }
 
 export interface MarketSummary {
@@ -179,6 +190,8 @@ export interface PeerItem {
   volume_ratio: number | null;
 }
 
+export type PeerVerdict = "company_specific" | "sector_wide" | "insufficient_data";
+
 export interface PeersResponse {
   anomaly_id: number;
   symbol: string;
@@ -188,10 +201,18 @@ export interface PeersResponse {
   market_return_pct: number | null;
   event_category: string | null;
   peer_median_return_pct: number | null;
-  verdict: string | null;
+  verdict: PeerVerdict | null;
   peer_count: number;
   peer_universe: number;
   peer_coverage: number | null;
   verdict_basis: string;
   peers: PeerItem[];
+}
+
+export type DataFreshness = MarketSummary["data_freshness"];
+
+/** Anomaly joined client-side with stock sector and the 4-way category from /peers. */
+export interface EnrichedAnomaly extends AnomalyDetail {
+  sector_name: string | null;
+  event_category: string | null;
 }

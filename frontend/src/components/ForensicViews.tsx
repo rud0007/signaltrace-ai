@@ -26,6 +26,8 @@ import type {
 // Re-export the extracted EvidenceTimeline so existing consumers continue to work.
 export { EvidenceTimeline } from "./EvidenceTimeline";
 import { EvidenceTimeline as EvidenceTimelineComponent } from "./EvidenceTimeline";
+import { fmtDateTime } from "../utils";
+import { InlineError } from "./InlineError";
 import { ProvenanceBadge } from "./MarketPulseStrip";
 
 function formatShortDate(isoDate?: string): string {
@@ -103,14 +105,15 @@ export const StockChartPanel: React.FC<StockChartPanelProps> = ({
 
   const chartData = useMemo(() => {
     if (!history.length) return [];
-    const baseClose = history[0].close || 1;
-    const baseSector = history[0].sector_close || 1;
+    const baseClose = history[0].close;
+    // First real sector close; when none exists the sector line is simply absent.
+    const baseSector = history.find((p) => p.sector_close != null)?.sector_close ?? null;
     const anomalyMap = new Map(stockAnomalies.map((a) => [a.date, a]));
 
     return history.map((pt) => {
-      const stockPct = Number((((pt.close - baseClose) / baseClose) * 100).toFixed(2));
+      const stockPct = baseClose ? Number((((pt.close - baseClose) / baseClose) * 100).toFixed(2)) : null;
       const sectorPct =
-        pt.sector_close !== null
+        pt.sector_close != null && baseSector
           ? Number((((pt.sector_close - baseSector) / baseSector) * 100).toFixed(2))
           : null;
       const anom = anomalyMap.get(pt.date) || null;
@@ -273,7 +276,7 @@ export const StockChartPanel: React.FC<StockChartPanelProps> = ({
                   <ReferenceDot
                     key={pt.date}
                     x={pt.date}
-                    y={pt.stockPct}
+                    y={pt.stockPct ?? undefined}
                     r={6.5}
                     fill="#ef4444"
                     stroke="var(--bg-surface)"
@@ -352,6 +355,8 @@ interface ReplayPanelProps {
   loading: boolean;
   error: string | null;
   onRunReplay: (symbol: string, date: string) => void;
+  /** Re-runs the last replay request. */
+  onRetry: () => void;
 }
 
 export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
@@ -361,10 +366,11 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
   loading,
   error,
   onRunReplay,
+  onRetry,
 }) => {
   const defaultAnom = anomalies[0];
-  const [symbol, setSymbol] = useState(defaultAnom?.symbol || stocks[0]?.symbol || "SBIN.NS");
-  const [date, setDate] = useState(defaultAnom?.date || "2026-12-16");
+  const [symbol, setSymbol] = useState(defaultAnom?.symbol ?? stocks[0]?.symbol ?? "");
+  const [date, setDate] = useState(defaultAnom?.date ?? "");
 
   const presetAnomalies = anomalies.slice(0, 6);
 
@@ -404,7 +410,7 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
 
         <button
           onClick={() => onRunReplay(symbol, date)}
-          disabled={loading}
+          disabled={loading || !symbol || !date}
           style={{
             backgroundColor: "var(--accent-primary)",
             color: "var(--accent-primary-text)",
@@ -475,11 +481,7 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
         </div>
       )}
 
-      {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
-          {error}
-        </div>
-      )}
+      {error && <InlineError message={error} onRetry={onRetry} />}
 
       {replayData && (
         <div className="space-y-5 pt-2">
@@ -487,7 +489,9 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-4 py-3 text-xs text-[#F59E0B]">
             <span className="inline-flex items-center gap-2 font-medium">
               <Calendar className="h-4 w-4" />
-              Frozen at 15:30 IST, {formatISTDate(replayData.as_of_date)}
+              {replayData.cutoff_timestamp
+                ? `Frozen at ${fmtDateTime(replayData.cutoff_timestamp)}`
+                : `Cutoff time unavailable for ${formatISTDate(replayData.as_of_date)}`}
             </span>
             <span className="font-mono text-[11px]">No future data used</span>
           </div>
@@ -588,19 +592,18 @@ export const HistoricalReplayPanel: React.FC<ReplayPanelProps> = ({
             </div>
           </div>
 
-          {/* ── Evidence timeline ──────────────────────────────────────────── */}
-          {replayData.evidence.length > 0 && (
-            <div className="space-y-3">
-              <div style={{ color: "var(--text-secondary)" }} className="text-xs font-medium">
-                Evidence available up to {formatShortDate(replayData.as_of_date)}
-              </div>
-              <EvidenceTimelineComponent
-                events={replayData.evidence}
-                marketContext={replayData.market_context ?? []}
-                dataMode={replayData.data_mode}
-              />
+          {/* ── Evidence timeline (always rendered so market_context is never hidden) ── */}
+          <div className="space-y-3">
+            <div style={{ color: "var(--text-secondary)" }} className="text-xs font-medium">
+              Evidence available up to {formatShortDate(replayData.as_of_date)}
             </div>
-          )}
+            <EvidenceTimelineComponent
+              events={replayData.evidence}
+              marketContext={replayData.market_context ?? []}
+              dataMode={replayData.data_mode}
+              cutoffTimestamp={replayData.cutoff_timestamp}
+            />
+          </div>
 
           {/* ── AI investigation report ────────────────────────────────────── */}
           <div style={cardStyle} className="rounded-xl border p-5 space-y-3">

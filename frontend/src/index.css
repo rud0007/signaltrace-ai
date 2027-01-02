@@ -11,22 +11,27 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #090C12;
-  --bg-header: rgba(11, 14, 20, 0.94);
-  --bg-surface: #10151F;
-  --bg-elevated: #161E2C;
-  --bg-inset: #0b0e14;
+  /* Perplexity Finance-style dark palette */
+  --bg-canvas: #0d0f12;
+  --bg-header: rgba(13, 15, 18, 0.92);
+  --bg-surface: #16191e;
+  --bg-elevated: #1c2026;
+  --bg-inset: #111418;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-pill-active: rgba(255, 255, 255, 0.09);
-  --border-hairline: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --accent-primary: #14B8A6;
-  --accent-primary-text: #090C12;
+  --bg-pill-active: rgba(255, 255, 255, 0.08);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #ecedee;
+  --text-secondary: #a1a6ad;
+  --text-muted: #6f757d;
+  --accent-primary: #20b8cd;
+  --accent-primary-text: #0d0f12;
+  --up: #34b67f;
+  --down: #e5635c;
+  --warn: #e0a23a;
+  --tile-null: #242930;
   --chart-grid: rgba(255, 255, 255, 0.06);
-  --chart-axis: #64748b;
+  --chart-axis: #6f757d;
 }
 
 [data-theme="light"] {
@@ -44,6 +49,10 @@
   --text-muted: #64748b;
   --accent-primary: #2563eb;
   --accent-primary-text: #ffffff;
+  --up: #0f9d6b;
+  --down: #d14343;
+  --warn: #b7791f;
+  --tile-null: #e2e8f0;
   --chart-grid: rgba(15, 23, 42, 0.07);
   --chart-axis: #64748b;
 }
@@ -84,3 +93,9 @@ table th {
 .recharts-tooltip-item {
   color: var(--text-primary) !important;
 }
+
+.text-up { color: var(--up); }
+.text-down { color: var(--down); }
+.text-warn { color: var(--warn); }
+.scroll-thin::-webkit-scrollbar { height: 6px; width: 6px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }

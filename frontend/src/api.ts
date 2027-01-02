@@ -30,11 +30,22 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "API request failed" }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
+    throw new Error(await readErrorMessage(res));
   }
 
   return res.json();
+}
+
+/** Backend errors are `{detail}` (HTTPException / 422) or `{error, detail}` (500). */
+export async function readErrorMessage(res: Response): Promise<string> {
+  const body = await res.json().catch(() => null);
+  const detail = body?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail.map((d: { msg?: string }) => d?.msg ?? "Invalid request").join("; ");
+  }
+  if (typeof body?.error === "string") return body.error;
+  return `HTTP ${res.status}`;
 }
 
 export const api = {

@@ -1,37 +1,25 @@
-import React, { useEffect, useState } from 'react';
-import { api } from '../api';
-import type { PeersResponse } from '../types';
-import { fmtPct, fmtNum } from '../utils';
-import { SkeletonBlock } from './SkeletonBlock';
+import React from "react";
+import { api } from "../api";
+import { useAsync } from "../hooks";
+import type { PeerVerdict } from "../types";
+import { categoryClass, fmtNum, fmtPct, signClass } from "../utils";
+import { InlineError } from "./InlineError";
+import { SkeletonBlock } from "./SkeletonBlock";
 
 interface PeerBreakdownProps {
   anomalyId: number;
   date: string;
 }
 
+const VERDICT_LABELS: Record<PeerVerdict, { text: string; cls: string }> = {
+  company_specific: { text: "Company-specific vs peers", cls: "border-[#20b8cd]/40 bg-[#20b8cd]/10 text-[#20b8cd]" },
+  sector_wide: { text: "Sector-wide vs peers", cls: "border-[#e0a23a]/40 bg-[#e0a23a]/10 text-[#e0a23a]" },
+  insufficient_data: { text: "Insufficient peer data", cls: "border-[#e0a23a]/40 bg-[#e0a23a]/10 text-[#e0a23a]" },
+};
+
 export function PeerBreakdown({ anomalyId, date }: PeerBreakdownProps): React.ReactElement {
-  const [peers, setPeers] = useState<PeersResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data: peers, error, loading, retry } = useAsync(() => api.getAnomalyPeers(anomalyId), `peers-${anomalyId}`);
 
-  useEffect(() => {
-    setLoading(true);
-    setError(null);
-    setPeers(null);
-
-    api.getAnomalyPeers(anomalyId)
-      .then((data) => {
-        setPeers(data);
-      })
-      .catch(() => {
-        setError('Peer data unavailable');
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, [anomalyId]);
-
-  // Loading state — 3 skeleton rows
   if (loading) {
     return (
       <div className="space-y-2">
@@ -43,132 +31,85 @@ export function PeerBreakdown({ anomalyId, date }: PeerBreakdownProps): React.Re
     );
   }
 
-  // Error state — non-fatal, no retry
-  if (error || peers === null) {
-    return (
-      <p className="text-xs text-slate-500 italic">
-        Peer data unavailable for this anomaly.
-      </p>
-    );
+  if (error || !peers) {
+    return <InlineError message={`Peer data unavailable: ${error ?? "no response"}`} onRetry={retry} />;
   }
 
-  const {
-    verdict,
-    sector_name,
-    sector_return_pct,
-    market_return_pct,
-    peer_median_return_pct,
-    peer_count,
-    peer_universe,
-    peer_coverage,
-    peers: peerList,
-  } = peers;
-
-  const isInsufficient = verdict === 'insufficient_data';
-  const showCoverageWarning =
-    peer_coverage !== null && peer_coverage !== undefined && peer_coverage < 0.5;
+  const isInsufficient = peers.verdict === "insufficient_data";
+  const lowCoverage = isInsufficient || (peers.peer_coverage != null && peers.peer_coverage <= 0.5);
+  const verdict = peers.verdict ? VERDICT_LABELS[peers.verdict] : null;
 
   return (
     <div className="space-y-3">
-      {/* Verdict badge */}
-      {!isInsufficient && verdict !== null && (
-        <div className="flex items-center gap-2">
-          {verdict === 'company_specific' && (
-            <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-[#14B8A6]/10 text-[#14B8A6] border border-[#14B8A6]/30">
-              Company-Specific
-            </span>
-          )}
-          {verdict === 'sector_wide' && (
-            <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-[#F59E0B]/10 text-[#F59E0B] border border-[#F59E0B]/30">
-              Sector-Wide
-            </span>
-          )}
-          {verdict !== 'company_specific' && verdict !== 'sector_wide' && (
-            <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-slate-500/10 text-slate-400 border border-slate-500/30">
-              —
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Coverage warning */}
-      {showCoverageWarning && (
-        <p className="text-xs text-[#F59E0B]">
-          Only {peer_count} of {peer_universe} peers have data for {date}
-        </p>
-      )}
-
-      {/* Header stats */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400 font-mono tabular-nums">
-        <span className="font-sans text-slate-300">{sector_name}</span>
-        <span>Sector {fmtPct(sector_return_pct)}</span>
-        <span>Nifty 50 {fmtPct(market_return_pct)}</span>
-        <span>Peer median {fmtPct(peer_median_return_pct)}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        {peers.event_category ? (
+          <span className={`rounded border px-2 py-0.5 text-xs font-medium ${categoryClass(peers.event_category)}`}>
+            {peers.event_category}
+          </span>
+        ) : (
+          <span className="rounded border px-2 py-0.5 text-xs" style={{ borderColor: "var(--border-hairline)", color: "var(--text-muted)" }}>
+            Event category unavailable
+          </span>
+        )}
+        {verdict && <span className={`rounded border px-2 py-0.5 text-xs font-medium ${verdict.cls}`}>{verdict.text}</span>}
       </div>
 
-      {/* Empty state */}
-      {peer_count === 0 ? (
-        <p className="text-xs text-slate-500">
-          No peer data available for this sector on {date}
+      {lowCoverage && (
+        <p className="text-xs text-warn">
+          Only {peers.peer_count} of {peers.peer_universe} peers have data for {date}
+          {peers.peer_coverage != null && ` (${Math.round(peers.peer_coverage * 100)}% coverage)`}.
         </p>
-      ) : (
-        /* Peer table */
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-white/[0.07] text-slate-500 text-left">
-                <th className="py-1.5 pr-3 font-medium">Symbol</th>
-                <th className="py-1.5 pr-3 font-medium">Company</th>
-                <th className="py-1.5 pr-3 font-medium text-right tabular-nums">Daily Return %</th>
-                <th className="py-1.5 pr-3 font-medium text-right tabular-nums">Gap %</th>
-                <th className="py-1.5 font-medium text-right tabular-nums">Vol Ratio</th>
-              </tr>
-            </thead>
-            <tbody>
-              {peerList.map((peer, idx) => (
-                <tr
-                  key={peer.symbol}
-                  className={[
-                    'border-b border-white/[0.04]',
-                    idx % 2 === 0 ? 'bg-transparent' : 'bg-white/[0.015]',
-                    peer.is_subject ? 'border-l-4 border-[#14B8A6]' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                >
-                  <td className={`py-1.5 pr-3 font-mono font-medium ${peer.is_subject ? 'text-[#14B8A6]' : 'text-slate-200'}`}>
-                    {peer.symbol}
-                  </td>
-                  <td className="py-1.5 pr-3 text-slate-400 max-w-[160px] truncate">
-                    {peer.company_name}
-                  </td>
-                  <td className={`py-1.5 pr-3 text-right font-mono tabular-nums ${
-                    peer.daily_return_pct == null
-                      ? 'text-slate-500'
-                      : peer.daily_return_pct >= 0
-                      ? 'text-[#10B981]'
-                      : 'text-[#FB7185]'
-                  }`}>
-                    {fmtPct(peer.daily_return_pct)}
-                  </td>
-                  <td className={`py-1.5 pr-3 text-right font-mono tabular-nums ${
-                    peer.relative_gap_pct == null
-                      ? 'text-slate-500'
-                      : peer.relative_gap_pct >= 0
-                      ? 'text-[#10B981]'
-                      : 'text-[#FB7185]'
-                  }`}>
-                    {fmtPct(peer.relative_gap_pct)}
-                  </td>
-                  <td className="py-1.5 text-right font-mono tabular-nums text-slate-300">
-                    {fmtNum(peer.volume_ratio, 'x')}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       )}
+      {(isInsufficient || peers.verdict_basis) && (
+        <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+          Basis: {peers.verdict_basis}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+        <span style={{ color: "var(--text-primary)" }} className="font-sans">{peers.sector_name}</span>
+        <span>Sector {fmtPct(peers.sector_return_pct)}</span>
+        <span>Nifty 50 {fmtPct(peers.market_return_pct)}</span>
+        <span>Peer median {fmtPct(peers.peer_median_return_pct)}</span>
+      </div>
+
+      <div className="overflow-x-auto scroll-thin">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="border-b text-left" style={{ borderColor: "var(--border-hairline)", color: "var(--text-muted)" }}>
+              <th className="py-1.5 pr-3 font-medium">Symbol</th>
+              <th className="py-1.5 pr-3 font-medium">Company</th>
+              <th className="py-1.5 pr-3 text-right font-medium">Daily return</th>
+              <th className="py-1.5 pr-3 text-right font-medium">Gap vs sector</th>
+              <th className="py-1.5 text-right font-medium">Vol ratio</th>
+            </tr>
+          </thead>
+          <tbody>
+            {peers.peers.map((peer) => (
+              <tr
+                key={peer.symbol}
+                className="border-b"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  borderLeft: peer.is_subject ? "3px solid var(--accent-primary)" : undefined,
+                }}
+              >
+                <td className="py-1.5 pr-3 pl-2 font-mono font-medium">{peer.symbol}</td>
+                <td className="max-w-[160px] truncate py-1.5 pr-3" style={{ color: "var(--text-secondary)" }}>
+                  {peer.company_name}
+                </td>
+                <td className={`py-1.5 pr-3 text-right font-mono tabular-nums ${signClass(peer.daily_return_pct)}`}>
+                  {fmtPct(peer.daily_return_pct)}
+                </td>
+                <td className={`py-1.5 pr-3 text-right font-mono tabular-nums ${signClass(peer.relative_gap_pct)}`}>
+                  {fmtPct(peer.relative_gap_pct)}
+                </td>
+                <td className="py-1.5 text-right font-mono tabular-nums">{fmtNum(peer.volume_ratio, "x")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

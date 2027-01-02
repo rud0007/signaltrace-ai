@@ -8,11 +8,15 @@
 import type {
   AnomalyDetail,
   EvidenceResponse,
+  HeatmapResponse,
   InvestigationResponse,
+  MarketSummary,
+  PeersResponse,
   PricePoint,
   ReplayResponse,
   SectorBenchmark,
   SimilarEventsResponse,
+  StockMetrics,
   StockSummary,
   SystemHealth,
 } from "./types";
@@ -77,4 +81,19 @@ export const api = {
 
   getSystemHealth: () =>
     request<SystemHealth>("/api/system/health").catch(() => null),
+
+  getMarketSummary: () =>
+    request<MarketSummary>("/api/market/summary"),
+
+  getHeatmap: () =>
+    request<HeatmapResponse>("/api/market/heatmap"),
+
+  getStockMetrics: (symbol: string) =>
+    request<StockMetrics>(`/api/stocks/${encodeURIComponent(symbol)}/metrics`),
+
+  getAnomalyPeers: (anomalyId: number) =>
+    request<PeersResponse>(`/api/anomalies/${anomalyId}/peers`),
+
+  exportInvestigation: (anomalyId: number): Promise<Response> =>
+    fetch(`${BASE_URL}/api/investigations/${anomalyId}/export?format=md`),
 };

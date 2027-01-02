@@ -54,3 +54,8 @@ Core Forensics & Replay:
 - POST /api/investigations — generates or returns cached investigation report
 - GET /api/replay — cutoff-safe historical market state replay
 - GET /api/anomalies/{anomaly_id}/similar — similar historical events lookup
+- GET /api/anomalies/{anomaly_id}/peers — same-day sector peer breakdown (company-specific vs sector-wide)
+- GET /api/market/heatmap — per-sector anomaly counts and average return / relative gap
+- GET /api/investigations/{anomaly_id}/export?format=md — downloadable Markdown forensic report
+
+Tests (from `backend/`): `pip install -r requirements-dev.txt` then `pytest`. They use a temporary SQLite file.

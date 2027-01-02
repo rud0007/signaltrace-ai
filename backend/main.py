@@ -7,16 +7,18 @@ grounded AI investigation reports, similar historical signatures, and
 anti-leakage point-in-time historical replay.
 """
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import List, Optional
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from ai_engine import generate_investigation_report
+from ai_engine import build_fallback_report, generate_investigation_report
 from anomaly_engine import find_similar_historical_events, run_replay_detection
 from database import get_db_connection, init_db
 from news_service import fetch_news_for_date
@@ -31,6 +33,14 @@ from schemas import (
     ReplayResponse,
     SimilarEventsResponse,
     StockSummary,
+)
+
+
+logger = logging.getLogger("signaltrace")
+
+DEFAULT_DEV_ORIGINS = (
+    "http://localhost:5173,http://127.0.0.1:5173,"
+    "http://localhost:5174,http://127.0.0.1:5174"
 )
 
 
@@ -66,12 +76,29 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-allowed_origins_raw = os.getenv(
-    "ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-)
+allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "").strip() or DEFAULT_DEV_ORIGINS
 ALLOWED_ORIGINS = [
     origin.strip() for origin in allowed_origins_raw.split(",") if origin.strip()
 ]
+
+
+# Registered before CORSMiddleware so it sits inside it: unexpected-error
+# responses still carry CORS headers and the browser shows the JSON body
+# instead of an opaque CORS failure. HTTPException (404 etc.) is untouched.
+@app.middleware("http")
+async def catch_unexpected_errors(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": "internal_server_error",
+                "detail": "An unexpected error occurred. Please try again.",
+            },
+        )
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -472,7 +499,11 @@ def create_investigation(payload: InvestigationRequest):
         "news_items": news_list,
     }
 
-    report_md, mode = generate_investigation_report(llm_payload)
+    try:
+        report_md, mode = generate_investigation_report(llm_payload)
+    except Exception:
+        logger.exception("Report generation failed; using deterministic fallback")
+        report_md, mode = build_fallback_report(llm_payload), "fallback"
     now = datetime.now(timezone.utc).isoformat()
     snapshot_ids = ",".join(str(n["id"]) for n in news_rows if "id" in n)
 
@@ -497,8 +528,8 @@ def create_investigation(payload: InvestigationRequest):
 
 @app.get("/api/replay", response_model=ReplayResponse)
 def run_historical_replay(
-    symbol: str = Query(..., example="SBIN.NS"),
-    date: str = Query(..., example="2026-12-16"),
+    symbol: str = Query(..., examples=["SBIN.NS"]),
+    date: str = Query(..., examples=["2026-12-16"]),
 ):
     sym = symbol.upper()
     conn = get_db_connection()

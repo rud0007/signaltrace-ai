@@ -1,6 +1,6 @@
 import React from "react";
 import { api } from "../api";
-import { useAsync } from "../hooks";
+import { cacheEventCategory, getCachedCategory, useAsync, useCategoryVersion } from "../hooks";
 import type { PeerVerdict } from "../types";
 import { categoryClass, fmtNum, fmtPct, signClass } from "../utils";
 import { InlineError } from "./InlineError";
@@ -18,7 +18,15 @@ const VERDICT_LABELS: Record<PeerVerdict, { text: string; cls: string }> = {
 };
 
 export function PeerBreakdown({ anomalyId, date }: PeerBreakdownProps): React.ReactElement {
-  const { data: peers, error, loading, retry } = useAsync(() => api.getAnomalyPeers(anomalyId), `peers-${anomalyId}`);
+  useCategoryVersion(); // re-render when another view loads this anomaly's category
+  const { data: peers, error, loading, retry } = useAsync(
+    () =>
+      api.getAnomalyPeers(anomalyId).then((p) => {
+        cacheEventCategory(anomalyId, p.event_category ?? null);
+        return p;
+      }),
+    `peers-${anomalyId}`
+  );
 
   if (loading) {
     return (
@@ -38,13 +46,14 @@ export function PeerBreakdown({ anomalyId, date }: PeerBreakdownProps): React.Re
   const isInsufficient = peers.verdict === "insufficient_data";
   const lowCoverage = isInsufficient || (peers.peer_coverage != null && peers.peer_coverage <= 0.5);
   const verdict = peers.verdict ? VERDICT_LABELS[peers.verdict] : null;
+  const category = peers.event_category ?? getCachedCategory(anomalyId) ?? null;
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        {peers.event_category ? (
-          <span className={`rounded border px-2 py-0.5 text-xs font-medium ${categoryClass(peers.event_category)}`}>
-            {peers.event_category}
+        {category ? (
+          <span className={`rounded border px-2 py-0.5 text-xs font-medium ${categoryClass(category)}`}>
+            {category}
           </span>
         ) : (
           <span className="rounded border px-2 py-0.5 text-xs" style={{ borderColor: "var(--border-hairline)", color: "var(--text-muted)" }}>

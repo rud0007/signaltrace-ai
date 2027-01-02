@@ -1,5 +1,6 @@
 /** Right rail: tracked-stock Watchlist and the active-anomaly Signal Feed. */
 
+import { hasCachedCategory } from "../hooks";
 import type { EnrichedAnomaly, StockSummary } from "../types";
 import {
   categoryClass,
@@ -72,12 +73,10 @@ export function Watchlist({
 
 export function SignalFeed({
   anomalies,
-  categoriesLoaded,
   onOpen,
   limit = 6,
 }: {
   anomalies: EnrichedAnomaly[];
-  categoriesLoaded: boolean;
   onOpen: (a: EnrichedAnomaly) => void;
   limit?: number;
 }) {
@@ -113,7 +112,7 @@ export function SignalFeed({
                     {a.signal_tier}
                   </span>
                   <span className={`rounded border px-1.5 py-0.5 text-[10px] ${categoryClass(a.event_category)}`}>
-                    {a.event_category ?? (categoriesLoaded ? "Category unavailable" : "Classifying…")}
+                    {a.event_category ?? (hasCachedCategory(a.id) ? "Category unavailable" : "Classifying…")}
                   </span>
                   <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
                     {fmtDate(a.date)} · Z {a.price_z_score.toFixed(2)}

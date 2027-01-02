@@ -30,10 +30,10 @@ function formatMarketDate(isoDate: string | null): string {
 
 /** Colour class for a return / relative return / sector return value. */
 function returnColor(v: number | null | undefined): string {
-  if (v == null) return "text-slate-400";
-  if (v > 0) return "text-[#10B981]";
-  if (v < 0) return "text-[#FB7185]";
-  return "text-slate-400";
+  if (v == null) return "text-[color:var(--text-muted)]";
+  if (v > 0) return "text-up";
+  if (v < 0) return "text-down";
+  return "text-[color:var(--text-secondary)]";
 }
 
 /** Wrap a "—" string in a tooltip span; pass through any other value unchanged. */
@@ -42,14 +42,14 @@ function MaybeNull({ value, color }: { value: string; color?: string }): React.R
     return (
       <span
         title="Insufficient history to compute this metric"
-        className="text-slate-400 tabular-nums font-mono"
+        className="tabular-nums font-mono text-[color:var(--text-muted)]"
       >
         —
       </span>
     );
   }
   return (
-    <span className={`tabular-nums font-mono ${color ?? ""}`}>{value}</span>
+    <span className={`tabular-nums font-mono ${color ?? "text-[color:var(--text-primary)]"}`}>{value}</span>
   );
 }
 
@@ -68,7 +68,7 @@ function KpiCard({ label, value, color }: KpiCardProps): React.ReactElement {
         borderColor: "var(--border-hairline)",
       }}
     >
-      <span className="text-xs text-slate-500 uppercase tracking-wide">{label}</span>
+      <span className="text-xs uppercase tracking-wide" style={{ color: "var(--text-secondary)" }}>{label}</span>
       <span className="text-xl font-semibold leading-tight">
         <MaybeNull value={value} color={color} />
       </span>
@@ -132,12 +132,12 @@ export function StockMetricsPanel({ symbol }: StockMetricsPanelProps): React.Rea
     {
       label: "Z-score",
       value: fmtNum(metrics.return_zscore, "", 2),
-      color: metrics.return_zscore == null ? "text-slate-400" : undefined,
+      color: metrics.return_zscore == null ? "text-[color:var(--text-muted)]" : undefined,
     },
     {
       label: "Volume Ratio",
       value: fmtNum(metrics.volume_ratio, "x", 2),
-      color: metrics.volume_ratio == null ? "text-slate-400" : undefined,
+      color: metrics.volume_ratio == null ? "text-[color:var(--text-muted)]" : undefined,
     },
     {
       label: "Sector Return",
@@ -158,8 +158,8 @@ export function StockMetricsPanel({ symbol }: StockMetricsPanelProps): React.Rea
     >
       {/* Heading row */}
       <div className="flex items-center justify-between">
-        <span className="text-sm font-medium text-slate-200">Latest Metrics</span>
-        <span className="text-xs text-slate-500">
+        <span className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Latest Metrics</span>
+        <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
           as of {formatMarketDate(metrics.market_date)}
         </span>
       </div>
@@ -172,7 +172,7 @@ export function StockMetricsPanel({ symbol }: StockMetricsPanelProps): React.Rea
       </div>
 
       {/* Footnote */}
-      <p className="text-xs text-slate-500">
+      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
         Calculation window: {metrics.calculation_window} sessions
       </p>
     </div>

@@ -3,7 +3,7 @@
  * latest request, so effects never set state synchronously.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api } from "./api";
 import type {
   AnomalyDetail,
@@ -55,9 +55,39 @@ export function useAsync<T>(fn: () => Promise<T>, key: string | null): AsyncStat
 // ---------------------------------------------------------------------------
 
 const categoryCache = new Map<number, string | null>();
+const categoryListeners = new Set<() => void>();
+let categoryStoreVersion = 0;
+
+/** Shared app-wide store: any component that learns an anomaly's category records it here. */
+export function cacheEventCategory(id: number, category: string | null): void {
+  if (categoryCache.has(id) && categoryCache.get(id) === category) return;
+  categoryCache.set(id, category);
+  categoryStoreVersion += 1;
+  categoryListeners.forEach((l) => l());
+}
+
+export function getCachedCategory(id: number): string | null | undefined {
+  return categoryCache.get(id);
+}
+
+/** True once the category lookup for this anomaly finished (value may still be null). */
+export function hasCachedCategory(id: number): boolean {
+  return categoryCache.has(id);
+}
+
+/** Re-renders the caller whenever the shared category store changes. */
+export function useCategoryVersion(): number {
+  return useSyncExternalStore(
+    (listener) => {
+      categoryListeners.add(listener);
+      return () => categoryListeners.delete(listener);
+    },
+    () => categoryStoreVersion
+  );
+}
 
 export function useEventCategories(targets: AnomalyDetail[]): { version: number; loaded: number; total: number } {
-  const [version, setVersion] = useState(0);
+  const version = useCategoryVersion();
   const idKey = targets.map((a) => a.id).join(",");
 
   useEffect(() => {
@@ -71,11 +101,10 @@ export function useEventCategories(targets: AnomalyDetail[]): { version: number;
         const id = todo[next++];
         try {
           const peers = await api.getAnomalyPeers(id);
-          categoryCache.set(id, peers.event_category ?? null);
+          cacheEventCategory(id, peers.event_category ?? null);
         } catch {
-          continue; // not cached, so a later mount can retry
+          // not cached, so a later mount can retry
         }
-        if (live) setVersion((v) => v + 1);
       }
     };
     for (let i = 0; i < Math.min(6, todo.length); i += 1) void worker();

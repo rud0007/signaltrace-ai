@@ -213,7 +213,6 @@ export function App() {
                   <Watchlist stocks={stocks} selectedSymbol={selectedSymbol} onSelect={openStock} />
                   <SignalFeed
                     anomalies={enriched}
-                    categoriesLoaded={categories.loaded >= Math.min(8, categories.total)}
                     onOpen={(a) => openAnomaly(a)}
                   />
                 </>
